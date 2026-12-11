@@ -15,27 +15,23 @@ Comptez environ 30 minutes. Les étapes 1 à 3 ne se font qu'une fois.
 
 ## Étape 1 : publier le site sur GitHub
 
-1. Créez un compte gratuit sur https://github.com et choisissez un pseudo (par ex. `asso-dupont`).
-2. En haut à droite, cliquez sur **+** puis **New repository** :
-   - *Repository name* : `compta`
-   - cochez **Public**. C'est obligatoire pour GitHub Pages sur un compte gratuit, et sans
-     risque, car le site ne contient **aucune donnée** ;
-   - cliquez sur **Create repository**.
-3. Sur la page du dépôt, cliquez sur le lien **uploading an existing file**.
-4. Glissez-y **le contenu du dossier `docs`** (les fichiers `index.html`, `app.js`, `store.js`,
-   `config.js`, `style.css`, `rapport.html`, `rapport.js`, `rapport.css`), sans le dossier
-   `docs` lui-même. Cliquez ensuite sur **Commit changes**.
-5. Allez dans **Settings** › **Pages** :
-   - *Source* : **Deploy from a branch** ;
-   - *Branch* : **main**, dossier **/ (root)** ;
-   - **Save**.
-6. Après une ou deux minutes, l'adresse du site s'affiche en haut de cette page :
-   `https://votre-pseudo.github.io/compta/`. Notez-la.
-   Si vous l'ouvrez maintenant, un message indique que l'application n'est pas encore reliée à
-   Google : c'est normal.
+Le code est déjà envoyé sur le dépôt **https://github.com/tsmalbeen/Compta** : le dossier
+`data/`, qui contient les comptes de l'association, est exclu et n'est jamais envoyé.
 
-> ⚠️ Ne mettez **jamais** le dossier `data/` de la version PC sur GitHub : il contient les
-> comptes de l'association.
+1. Ouvrez https://github.com/tsmalbeen/Compta › **Settings**. Tout en bas de la page
+   *General*, vérifiez que le dépôt est **Public**. C'est obligatoire pour GitHub Pages sur un
+   compte gratuit, et sans risque, car le dépôt ne contient **aucune donnée**.
+2. **Settings** › **Pages** :
+   - *Source* : **Deploy from a branch** ;
+   - *Branch* : **main**, dossier **/docs** ;
+   - **Save**.
+3. Après une ou deux minutes, le site est accessible à l'adresse
+   **https://tsmalbeen.github.io/Compta/**.
+   Si vous l'ouvrez maintenant, un message indique que l'application n'est pas encore reliée à
+   Google : c'est normal. Vous pouvez déjà l'essayer avec
+   https://tsmalbeen.github.io/Compta/?demo.
+
+Dans la suite du guide, `votre-pseudo` correspond à **tsmalbeen**.
 
 ---
 
@@ -79,7 +75,9 @@ Faites-le avec le compte Google du trésorier, ou celui de l'association.
 
 ## Étape 3 : renseigner ces trois valeurs dans le site
 
-1. Sur GitHub, dans le dépôt `compta`, cliquez sur le fichier **config.js**, puis sur le crayon ✏️.
+1. Sur GitHub, dans le dépôt `Compta`, ouvrez le dossier **docs**, cliquez sur le fichier
+   **config.js**, puis sur le crayon ✏️. Vous pouvez aussi me donner les trois valeurs : je
+   les mettrai dans le fichier et l'enverrai sur GitHub.
 2. Remplacez les trois `A_REMPLIR` par l'**ID client**, la **clé API** et le **numéro du projet**,
    en gardant les guillemets :
    ```js
@@ -137,8 +135,8 @@ Pour retirer un accès, il suffit de modifier le partage dans Google Drive.
   saisie.
 - **Essayer sans Google** : ajoutez `?demo` à la fin de l'adresse
   (`…/compta/?demo`). Les données restent alors dans ce navigateur seulement.
-- **Mettre à jour le site** : remplacez les fichiers sur GitHub par les nouvelles versions du
-  dossier `docs`, sauf `config.js` qui contient vos valeurs. Les données ne sont pas
+- **Mettre à jour le site** : il suffit d'envoyer les modifications sur le dépôt GitHub
+  (`git push`). Le site se met à jour en une ou deux minutes. Les données ne sont pas
   touchées, puisqu'elles sont sur le Drive.
 - **La version PC** (`demarrer.bat`) continue de fonctionner de son côté, mais les deux versions
   ne sont pas synchronisées. Une fois passé en ligne, n'utilisez plus que la version en ligne.
