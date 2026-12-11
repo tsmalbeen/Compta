@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ma Compta</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>€</text></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ===== Écran de connexion / première configuration ===== -->
+<section id="auth" class="auth hidden">
+  <form id="authForm" class="card auth-card">
+    <h1>Ma Compta</h1>
+    <p id="authText" class="muted"></p>
+    <label>Mot de passe
+      <input type="password" id="authPassword" autocomplete="current-password" required>
+    </label>
+    <label id="authConfirmWrap" class="hidden">Confirmer le mot de passe
+      <input type="password" id="authConfirm" autocomplete="new-password">
+    </label>
+    <p id="authError" class="error"></p>
+    <button class="btn primary" type="submit" id="authBtn">Se connecter</button>
+  </form>
+</section>
+
+<!-- ===== Application ===== -->
+<div id="app" class="hidden">
+  <header class="topbar">
+    <div class="brand">Ma Compta</div>
+    <div class="year-nav">
+      <button class="btn icon" id="prevYear" title="Année précédente" aria-label="Année précédente">‹</button>
+      <select id="yearSelect" aria-label="Année"></select>
+      <button class="btn icon" id="nextYear" title="Année suivante" aria-label="Année suivante">›</button>
+    </div>
+    <div class="top-actions">
+      <a class="btn" id="reportBtn" href="rapport.html" title="Compte rendu financier imprimable pour l'assemblée générale">📄 Compte rendu AG</a>
+      <button class="btn primary" id="addBtn">+ Ajouter une opération</button>
+      <div class="menu">
+        <button class="btn" id="menuBtn" aria-haspopup="true">⋯</button>
+        <div class="menu-list hidden" id="menuList">
+          <a href="#" id="openingLink">Solde de départ…</a>
+          <a href="#" id="lockLink">Clôturer l'exercice…</a>
+          <a href="#" id="exportYear">Exporter l'année (Excel / CSV)</a>
+          <a href="/api/export.csv">Exporter tout (CSV)</a>
+          <a href="/api/backup">Télécharger une sauvegarde</a>
+          <a href="#" id="restoreLink">Restaurer une sauvegarde…</a>
+          <a href="/api/export.json">Exporter pour la version en ligne (Google Drive)</a>
+          <input type="file" id="restoreFile" accept=".db" hidden>
+          <a href="#" id="changePw">Changer le mot de passe</a>
+          <a href="#" id="logout">Se déconnecter</a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div id="lockBanner" class="banner hidden"></div>
+    <!-- Indicateurs -->
+    <section class="kpis" id="kpis"></section>
+    <!-- Soldes des comptes -->
+    <section>
+      <h2 class="section-title">Comptes au 31/12</h2>
+      <div class="kpis" id="accounts"></div>
+    </section>
+
+    <div class="grid-2">
+      <!-- Graphique mensuel -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Recettes et dépenses par mois</h2>
+          <div class="legend">
+            <span><i class="sw sw-rec"></i>Recettes</span>
+            <span><i class="sw sw-dep"></i>Dépenses</span>
+          </div>
+        </div>
+        <div id="chart" class="chart"></div>
+      </section>
+
+      <!-- Tableau mensuel -->
+      <section class="card">
+        <div class="card-head"><h2>Bilan mois par mois</h2></div>
+        <div class="table-wrap">
+          <table class="num-table" id="monthTable"></table>
+        </div>
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head"><h2>Dépenses par catégorie</h2></div>
+        <div id="catDep" class="cats"></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Recettes par catégorie</h2></div>
+        <div id="catRec" class="cats"></div>
+      </section>
+    </div>
+
+    <!-- Liste des opérations -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Opérations</h2>
+        <div class="filters">
+          <input type="search" id="fSearch" placeholder="Rechercher…" aria-label="Rechercher">
+          <select id="fType" aria-label="Type">
+            <option value="">Tout</option>
+            <option value="recette">Recettes</option>
+            <option value="depense">Dépenses</option>
+            <option value="transfert">Transferts banque ↔ caisse</option>
+            <option value="attente">Chèques non encaissés</option>
+          </select>
+          <select id="fCompte" aria-label="Compte">
+            <option value="">Banque et caisse</option>
+            <option value="banque">Banque</option>
+            <option value="caisse">Caisse</option>
+          </select>
+          <select id="fMonth" aria-label="Mois"></select>
+          <select id="fCat" aria-label="Catégorie"></select>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="ops" id="opsTable">
+          <thead>
+            <tr>
+              <th title="Numéro de pièce : à reporter sur le justificatif (facture, ticket…)">N°</th>
+              <th>Date</th><th>Libellé</th><th>Catégorie</th><th>Compte</th><th>Paiement</th>
+              <th class="c" title="Cochez quand le chèque est passé sur le compte">Encaissé</th>
+              <th class="r">Recette</th><th class="r">Dépense</th><th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+          <tfoot></tfoot>
+        </table>
+      </div>
+      <p id="opsEmpty" class="muted empty hidden">Aucune opération. Cliquez sur « + Ajouter une opération » pour commencer.</p>
+    </section>
+  </main>
+</div>
+
+<!-- ===== Fenêtre ajout / modification ===== -->
+<dialog id="opDialog">
+  <form id="opForm" method="dialog" class="op-form">
+    <h2 id="opTitle">Nouvelle opération</h2>
+    <p class="banner hidden" id="opLocked">Cet exercice est clôturé : l'opération ne peut plus être modifiée.</p>
+    <div class="type-toggle" role="radiogroup" aria-label="Type">
+      <label><input type="radio" name="type" value="depense" checked><span>Dépense</span></label>
+      <label><input type="radio" name="type" value="recette"><span>Recette</span></label>
+      <label><input type="radio" name="type" value="transfert"><span>Transfert</span></label>
+    </div>
+    <div class="row">
+      <label>Date <input type="date" name="date" required></label>
+      <label>Montant (€) <input type="text" name="montant" inputmode="decimal" placeholder="0,00" required></label>
+    </div>
+    <label>Libellé <input type="text" name="libelle" placeholder="ex : Courses Carrefour" maxlength="200"></label>
+    <label id="compteWrap">Compte
+      <select name="compte">
+        <option value="banque">Banque</option>
+        <option value="caisse">Caisse (liquide)</option>
+      </select>
+    </label>
+    <label id="sensWrap" class="hidden">Sens du transfert
+      <select name="sens">
+        <option value="banque">Banque → Caisse (retrait d'espèces)</option>
+        <option value="caisse">Caisse → Banque (dépôt d'espèces)</option>
+      </select>
+    </label>
+    <div class="row" id="catMoyenRow">
+      <label>Catégorie <input type="text" name="categorie" list="catList" placeholder="ex : Alimentation" maxlength="80"></label>
+      <label>Moyen de paiement
+        <select name="moyen">
+          <option value="">—</option>
+          <option>Carte bancaire</option>
+          <option>Virement</option>
+          <option>Prélèvement</option>
+          <option>Espèces</option>
+          <option>Chèque</option>
+          <option>Autre</option>
+        </select>
+      </label>
+    </div>
+    <div class="row hidden" id="encaisseWrap">
+      <label class="check">
+        <input type="checkbox" name="encaisse">
+        <span>Chèque encaissé (passé sur le compte)</span>
+      </label>
+      <label id="dateEncWrap">Encaissé le <input type="date" name="date_encaissement"></label>
+    </div>
+    <label>Note <textarea name="note" rows="2" maxlength="1000"></textarea></label>
+    <p class="error" id="opError"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn danger hidden" id="opDelete">Supprimer</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="opCancel">Annuler</button>
+      <button type="submit" class="btn primary" id="opSave">Enregistrer</button>
+    </div>
+  </form>
+  <datalist id="catList"></datalist>
+</dialog>
+
+<!-- ===== Solde de départ ===== -->
+<dialog id="openingDialog">
+  <form id="openingForm" method="dialog" class="op-form">
+    <h2>Solde de départ</h2>
+    <p class="muted" style="margin:0">
+      Indiquez combien vous aviez en banque et en caisse (liquide) au moment où vous commencez à
+      utiliser l'application, par exemple le résultat de l'année précédente. Ces montants servent de
+      point de départ aux soldes, sans compter dans les recettes.
+      Mettez un signe moins si c'est négatif (ex. : -150).
+    </p>
+    <label>Au 1er janvier de l'année <input type="number" name="year" min="1900" max="2200" required></label>
+    <div class="row">
+      <label>Banque (€) <input type="text" name="banque" inputmode="decimal" placeholder="0,00"></label>
+      <label>Caisse (€) <input type="text" name="caisse" inputmode="decimal" placeholder="0,00"></label>
+    </div>
+    <p class="muted" style="margin:0;font-size:12px">
+      Les opérations saisies avant cette année ne comptent plus dans le solde : le solde de départ les remplace.
+    </p>
+    <p class="error" id="openingError"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn danger hidden" id="openingDelete">Retirer</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="openingCancel">Annuler</button>
+      <button type="submit" class="btn primary">Enregistrer</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ===== Changement de mot de passe ===== -->
+<dialog id="pwDialog">
+  <form id="pwForm" method="dialog" class="op-form">
+    <h2>Changer le mot de passe</h2>
+    <label>Mot de passe actuel <input type="password" name="current" required autocomplete="current-password"></label>
+    <label>Nouveau mot de passe <input type="password" name="next" required minlength="8" autocomplete="new-password"></label>
+    <p class="error" id="pwError"></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="pwCancel">Annuler</button>
+      <button type="submit" class="btn primary">Valider</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="tooltip" class="tooltip hidden" role="tooltip"></div>
+<div id="toast" class="toast hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

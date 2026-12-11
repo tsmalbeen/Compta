@@ -1,0 +1,7 @@
+# Données de l'association : ne jamais publier
+data/
+*.db
+*.db-wal
+*.db-shm
+compta-*.json
+compta-*.csv

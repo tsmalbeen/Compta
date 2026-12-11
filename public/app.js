@@ -1,0 +1,604 @@
+'use strict';
+
+// ---------- utilitaires ----------
+const $ = (s) => document.querySelector(s);
+const MONTHS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+const MONTHS_S = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+const eurFmt = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
+const eur = (cents) => eurFmt.format(cents / 100);
+const signed = (cents) => (cents > 0 ? '+' : '') + eur(cents);
+const cls = (cents) => (cents > 0 ? 'pos' : cents < 0 ? 'neg' : '');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtDate = (d) => d.split('-').reverse().join('/');
+const COMPTES = ['banque', 'caisse'];
+const NOM = { banque: 'Banque', caisse: 'Caisse' };
+const OTHER = { banque: 'caisse', caisse: 'banque' };
+// Effet d'une opération sur un compte (en centimes, signé)
+function effect(o, compte) {
+  if (o.type === 'transfert') return o.compte === compte ? -o.montant : o.montant;
+  if (o.compte !== compte) return 0;
+  return o.type === 'recette' ? o.montant : -o.montant;
+}
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: { 'Content-Type': 'application/json' },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== '/api/login') { showAuth(); throw new Error('Non connecté'); }
+  if (!res.ok) throw new Error(data.error || 'Erreur');
+  return data;
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), 2500);
+}
+
+// ---------- état ----------
+const state = { year: new Date().getFullYear(), years: [], report: 0, ops: [], categories: [] };
+
+// ---------- authentification ----------
+let authMode = 'login';
+async function showAuth() {
+  const me = await fetch('/api/me').then((r) => r.json());
+  $('#app').classList.add('hidden');
+  $('#auth').classList.remove('hidden');
+  authMode = me.setup ? 'login' : 'setup';
+  $('#authConfirmWrap').classList.toggle('hidden', authMode === 'login');
+  $('#authConfirm').required = authMode === 'setup';
+  $('#authBtn').textContent = authMode === 'login' ? 'Se connecter' : 'Créer le mot de passe';
+  $('#authText').textContent = authMode === 'login'
+    ? 'Entrez votre mot de passe.'
+    : (me.local
+      ? 'Première utilisation : choisissez un mot de passe (8 caractères minimum). Il protégera l\'accès à distance.'
+      : 'Première utilisation : la configuration doit se faire depuis le PC qui héberge l\'application (adresse http://localhost:8080).');
+  $('#authPassword').focus();
+}
+
+$('#authForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#authError').textContent = '';
+  const password = $('#authPassword').value;
+  try {
+    if (authMode === 'setup') {
+      if (password !== $('#authConfirm').value) throw new Error('Les deux mots de passe ne correspondent pas');
+      await api('/api/setup', { method: 'POST', body: { password } });
+    } else {
+      await api('/api/login', { method: 'POST', body: { password } });
+    }
+    $('#authPassword').value = $('#authConfirm').value = '';
+    startApp();
+  } catch (err) {
+    $('#authError').textContent = err.message;
+  }
+});
+
+// ---------- chargement ----------
+async function startApp() {
+  $('#auth').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  await loadYears();
+  await loadYear(state.year);
+}
+
+async function loadYears() {
+  state.years = await api('/api/years');
+  if (!state.years.includes(state.year)) state.years.push(state.year);
+  state.years.sort();
+}
+
+async function loadYear(year) {
+  state.year = year;
+  const [data, cats] = await Promise.all([api(`/api/operations?year=${year}`), api('/api/categories')]);
+  state.report = data.report; // { banque: {all, cleared}, caisse: {all, cleared} }
+  state.reportTotal = data.report.banque.all + data.report.caisse.all;
+  state.opening = data.opening;
+  state.locked = data.locked; // date de clôture ou null
+  state.ops = data.operations;
+  state.categories = cats;
+  render();
+}
+
+// ---------- calculs ----------
+function computeMonths() {
+  const months = Array.from({ length: 12 }, () => ({ rec: 0, dep: 0, n: 0 }));
+  for (const o of state.ops) {
+    const m = months[Number(o.date.slice(5, 7)) - 1];
+    m.n++;
+    if (o.type === 'transfert') continue; // un transfert n'est ni une recette ni une dépense
+    m[o.type === 'recette' ? 'rec' : 'dep'] += o.montant;
+  }
+  let cumul = state.reportTotal;
+  for (const m of months) { m.res = m.rec - m.dep; cumul += m.res; m.cumul = cumul; }
+  return months;
+}
+
+function byCategory(type) {
+  const map = new Map();
+  for (const o of state.ops) {
+    if (o.type !== type) continue;
+    const k = o.categorie || 'Sans catégorie';
+    map.set(k, (map.get(k) || 0) + o.montant);
+  }
+  return [...map.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+// ---------- rendu ----------
+function render() {
+  renderYearSelect();
+  const months = computeMonths();
+  renderKpis(months);
+  renderChart(months);
+  renderMonthTable(months);
+  renderCats('#catDep', 'depense', 'dep');
+  renderCats('#catRec', 'recette', 'rec');
+  renderFilters();
+  renderOps();
+  $('#catList').innerHTML = [...new Set(state.categories.map((c) => c.categorie))]
+    .map((c) => `<option value="${esc(c)}">`).join('');
+}
+
+// Bandeau et menu de clôture de l'exercice
+function renderLock() {
+  const b = $('#lockBanner');
+  const L = state.locked; // { year, date } : clôture qui s'applique à cette année
+  b.classList.toggle('hidden', !L);
+  if (L) {
+    const why = L.year === state.year
+      ? `Exercice ${state.year} clôturé le ${fmtDate(L.date)}.`
+      : `Exercice ${state.year} verrouillé : l'exercice ${L.year}, qui le suit, a été clôturé le ${fmtDate(L.date)}.`;
+    b.innerHTML = `🔒 <span><b>${why}</b>
+      Les opérations ne peuvent plus être modifiées. Seul l'encaissement des chèques reste possible.</span>
+      <span class="spacer"></span><button class="btn small" id="unlockBtn">Rouvrir l'exercice ${L.year}</button>`;
+    $('#unlockBtn').addEventListener('click', () => toggleLock(false, L.year));
+  }
+  $('#lockLink').textContent = L ? `Rouvrir l'exercice ${L.year}` : `Clôturer l'exercice ${state.year}…`;
+}
+
+async function toggleLock(lock, year = state.year) {
+  const msg = lock
+    ? `Clôturer l'exercice ${year} ?\n\nÀ faire une fois les comptes approuvés par l'assemblée générale. `
+      + `Les opérations de ${year} et des années précédentes ne pourront plus être ajoutées, modifiées ni supprimées. `
+      + 'Vous pourrez rouvrir l\'exercice si une correction est vraiment nécessaire.'
+    : `Rouvrir l'exercice ${year} ?\n\nÀ ne faire que pour corriger une erreur, car les comptes ont pu être approuvés en l'état par l'AG.`;
+  if (!confirm(msg)) return;
+  try {
+    await api('/api/lock', { method: 'POST', body: { year, locked: lock } });
+    toast(lock ? 'Exercice clôturé' : 'Exercice rouvert');
+    await loadYear(state.year);
+  } catch (err) { toast(err.message); }
+}
+
+function renderYearSelect() {
+  renderLock();
+  $('#reportBtn').href = `rapport.html?year=${state.year}`;
+  $('#yearSelect').innerHTML = state.years.map((y) => `<option ${y === state.year ? 'selected' : ''}>${y}</option>`).join('');
+}
+
+function renderKpis(months) {
+  const rec = months.reduce((s, m) => s + m.rec, 0);
+  const dep = months.reduce((s, m) => s + m.dep, 0);
+  const res = rec - dep;
+  const now = new Date();
+  // nombre de mois écoulés (pour la moyenne) : 12 pour une année passée
+  const elapsed = state.year < now.getFullYear() ? 12 : state.year > now.getFullYear() ? 12 : now.getMonth() + 1;
+  const tauxEpargne = rec > 0 ? Math.round((res / rec) * 100) : null;
+  const k = (lbl, val, sub, extra = '', sw = '') =>
+    `<div class="kpi"><div class="lbl">${sw}${lbl}</div><div class="val ${extra}">${val}</div><div class="sub">${sub}</div></div>`;
+  $('#kpis').innerHTML = [
+    k('Recettes ' + state.year, eur(rec), ((n) => `${n} opération${n > 1 ? 's' : ''}`)(state.ops.filter((o) => o.type === 'recette').length), '', '<i class="sw sw-rec"></i>'),
+    k('Dépenses ' + state.year, eur(dep), `moyenne ${eur(Math.round(dep / elapsed))} / mois`, '', '<i class="sw sw-dep"></i>'),
+    k('Résultat de l\'année', signed(res), tauxEpargne === null ? 'recettes − dépenses' : `soit ${tauxEpargne} % des recettes épargnés`, cls(res)),
+  ].join('');
+  renderAccounts();
+}
+
+// Soldes au 31/12 par compte : « all » = tous chèques, « cleared » = chèques encaissés seulement
+function renderAccounts() {
+  const end = {};
+  for (const c of COMPTES) {
+    end[c] = {
+      all: state.report[c].all + state.ops.reduce((s, o) => s + effect(o, c), 0),
+      cleared: state.report[c].cleared + state.ops.filter((o) => o.encaisse).reduce((s, o) => s + effect(o, c), 0),
+    };
+  }
+  const totalAll = end.banque.all + end.caisse.all;
+  const totalCleared = end.banque.cleared + end.caisse.cleared;
+  const pending = state.ops.filter((o) => !o.encaisse).length;
+  const gap = totalAll - totalCleared;
+  const startLbl = state.opening && state.opening.year === state.year ? 'solde de départ au 1/01' : 'au 1/01';
+  const k = (lbl, val, sub, extra = '', cardCls = '') =>
+    `<div class="kpi ${cardCls}"><div class="lbl">${lbl}</div><div class="val ${cls(val)}">${eur(val)}</div><div class="sub">${sub}</div></div>`;
+  const pendingTxt = pending || gap
+    ? `${pending} chèque${pending > 1 ? 's' : ''} en attente cette année · écart ${signed(gap)}`
+    : 'aucun chèque en attente';
+  $('#accounts').innerHTML = [
+    k('Banque <span class="muted">(chèques encaissés)</span>', end.banque.cleared,
+      `avec tous les chèques : ${eur(end.banque.all)}<br>${pendingTxt}`),
+    k('Caisse <span class="muted">(liquide)</span>', end.caisse.all,
+      `${startLbl} : ${eur(state.report.caisse.all)}`),
+    k('Total réel <span class="muted">(chèques encaissés)</span>', totalCleared,
+      'banque + caisse, sans les chèques en attente', '', 'total'),
+    k('Total prévu <span class="muted">(tous chèques)</span>', totalAll,
+      `${startLbl} : ${eur(state.reportTotal)} · <a href="#" class="opening-edit">${state.opening ? 'modifier le départ' : 'définir un solde de départ'}</a>`,
+      '', 'total'),
+  ].join('');
+  $('#accounts .opening-edit').addEventListener('click', (e) => { e.preventDefault(); openOpening(); });
+}
+
+function renderChart(months) {
+  const W = 640, H = 260, L = 64, R = 8, T = 10, B = 26;
+  const max = Math.max(1, ...months.map((m) => Math.max(m.rec, m.dep)));
+  // pas "rond" pour l'axe
+  const raw = max / 4;
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((x) => x * pow).find((x) => x >= raw);
+  const top = step * Math.ceil(max / step);
+  const y = (v) => T + (H - T - B) * (1 - v / top);
+  const slot = (W - L - R) / 12;
+  const bw = Math.min(16, (slot - 10) / 2);
+  const compact = new Intl.NumberFormat('fr-FR', { notation: 'compact', maximumFractionDigits: 1 });
+
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Recettes et dépenses par mois ${state.year}">`;
+  for (let v = 0; v <= top + 1e-9; v += step) {
+    s += `<line class="${v === 0 ? 'zero' : 'gridline'}" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`;
+    s += `<text class="axis" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${compact.format(v / 100)} €</text>`;
+  }
+  // barre arrondie en haut (4px), posée sur la ligne de base
+  const bar = (x, v, c) => {
+    if (v <= 0) return '';
+    const h = y(0) - y(v), r = Math.min(4, h, bw / 2);
+    return `<path class="${c}" d="M${x},${y(0)} V${y(v) + r} Q${x},${y(v)} ${x + r},${y(v)} H${x + bw - r} Q${x + bw},${y(v)} ${x + bw},${y(v) + r} V${y(0)} Z"/>`;
+  };
+  months.forEach((m, i) => {
+    const cx = L + slot * i + slot / 2;
+    s += bar(cx - bw - 1, m.rec, 'bar-rec');
+    s += bar(cx + 1, m.dep, 'bar-dep');
+    s += `<text class="axis" x="${cx}" y="${H - 8}" text-anchor="middle">${MONTHS_S[i]}</text>`;
+    s += `<rect class="hit" data-m="${i}" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}" rx="4"/>`;
+  });
+  s += '</svg>';
+  const el = $('#chart');
+  el.innerHTML = s;
+
+  const tip = $('#tooltip');
+  el.querySelectorAll('.hit').forEach((r) => {
+    r.addEventListener('mousemove', (e) => {
+      const i = Number(r.dataset.m), m = months[i];
+      tip.innerHTML = `<div class="t-title">${MONTHS[i]} ${state.year}</div>
+        <div class="t-row"><span><i class="sw sw-rec"></i>Recettes</span><b>${eur(m.rec)}</b></div>
+        <div class="t-row"><span><i class="sw sw-dep"></i>Dépenses</span><b>${eur(m.dep)}</b></div>
+        <div class="t-row"><span>Résultat</span><b class="${cls(m.res)}">${signed(m.res)}</b></div>`;
+      tip.classList.remove('hidden');
+      const x = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+      tip.style.left = x + 'px';
+      tip.style.top = (e.clientY + 14) + 'px';
+    });
+    r.addEventListener('mouseleave', () => tip.classList.add('hidden'));
+    r.addEventListener('click', () => { $('#fMonth').value = r.dataset.m; renderOps(); $('#opsTable').scrollIntoView({ behavior: 'smooth' }); });
+  });
+}
+
+function renderMonthTable(months) {
+  const tot = months.reduce((a, m) => ({ rec: a.rec + m.rec, dep: a.dep + m.dep }), { rec: 0, dep: 0 });
+  let h = '<thead><tr><th>Mois</th><th>Recettes</th><th>Dépenses</th><th>Résultat</th><th>Solde cumulé</th></tr></thead><tbody>';
+  months.forEach((m, i) => {
+    const empty = m.n === 0;
+    h += `<tr class="${empty ? 'muted' : ''}"><td>${MONTHS[i]}</td>
+      <td>${empty ? '—' : eur(m.rec)}</td><td>${empty ? '—' : eur(m.dep)}</td>
+      <td class="${cls(m.res)}">${empty ? '—' : signed(m.res)}</td><td>${eur(m.cumul)}</td></tr>`;
+  });
+  const res = tot.rec - tot.dep;
+  h += `</tbody><tfoot><tr><td>Total ${state.year}</td><td>${eur(tot.rec)}</td><td>${eur(tot.dep)}</td>
+    <td class="${cls(res)}">${signed(res)}</td><td>${eur(state.reportTotal + res)}</td></tr></tfoot>`;
+  $('#monthTable').innerHTML = h;
+}
+
+function renderCats(sel, type, css) {
+  const rows = byCategory(type);
+  const total = rows.reduce((s, r) => s + r[1], 0);
+  const el = $(sel);
+  el.className = 'cats ' + css;
+  if (!rows.length) { el.innerHTML = '<p class="muted">Rien pour cette année.</p>'; return; }
+  const max = rows[0][1];
+  el.innerHTML = rows.map(([name, v]) => `
+    <div class="cat-row">
+      <div class="cat-top"><b>${esc(name)}</b><span>${eur(v)} · ${Math.round((v / total) * 100)} %</span></div>
+      <div class="cat-bar"><i style="width:${(v / max) * 100}%"></i></div>
+    </div>`).join('');
+}
+
+function renderFilters() {
+  const keepM = $('#fMonth').value, keepC = $('#fCat').value;
+  $('#fMonth').innerHTML = '<option value="">Tous les mois</option>' + MONTHS.map((m, i) => `<option value="${i}">${m}</option>`).join('');
+  const cats = [...new Set(state.ops.map((o) => o.categorie).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+  $('#fCat').innerHTML = '<option value="">Toutes catégories</option>' + cats.map((c) => `<option>${esc(c)}</option>`).join('');
+  $('#fMonth').value = keepM;
+  if (cats.includes(keepC)) $('#fCat').value = keepC;
+}
+
+function filteredOps() {
+  const q = $('#fSearch').value.trim().toLowerCase();
+  const t = $('#fType').value, m = $('#fMonth').value, c = $('#fCat').value, cp = $('#fCompte').value;
+  return state.ops.filter((o) =>
+    (!t || (t === 'attente' ? !o.encaisse : o.type === t)) &&
+    (!cp || effect(o, cp) !== 0) && // un transfert concerne les deux comptes
+    (m === '' || Number(o.date.slice(5, 7)) - 1 === Number(m)) &&
+    (!c || o.categorie === c) &&
+    (!q || `${o.libelle} ${o.categorie} ${o.note} ${o.moyen}`.toLowerCase().includes(q)));
+}
+
+function renderOps() {
+  const ops = filteredOps();
+  const tbody = $('#opsTable tbody');
+  tbody.innerHTML = ops.map((o) => `
+    <tr data-id="${o.id}" class="${o.encaisse ? '' : 'is-pending'}">
+      <td class="num">${o.id}</td>
+      <td>${fmtDate(o.date)}</td>
+      <td class="lib">${esc(o.libelle) || '<span class="muted">—</span>'}${o.note ? `<div class="note">${esc(o.note)}</div>` : ''}</td>
+      <td>${o.categorie ? `<span class="tag">${esc(o.categorie)}</span>` : ''}</td>
+      <td>${o.type === 'transfert'
+        ? `${NOM[o.compte]} → ${NOM[OTHER[o.compte]]}`
+        : `<span class="tag ${o.compte}">${NOM[o.compte]}</span>`}</td>
+      <td class="muted">${o.type === 'transfert' ? 'Transfert' : esc(o.moyen)}</td>
+      <td class="c">${o.moyen === 'Chèque'
+        ? `<input type="checkbox" data-act="encaisse" ${o.encaisse ? 'checked' : ''} title="${o.encaisse ? 'Encaissé' : 'Pas encore encaissé'}" aria-label="Chèque encaissé">${o.encaisse ? '' : '<span class="pending">en attente</span>'}`
+        : ''}</td>
+      ${o.type === 'transfert'
+        ? `<td class="r transfer" colspan="2">↔ ${eur(o.montant)}</td>`
+        : `<td class="r">${o.type === 'recette' ? eur(o.montant) : ''}</td>
+           <td class="r">${o.type === 'depense' ? eur(o.montant) : ''}</td>`}
+      <td class="actions">
+        <button class="btn small" data-act="dup" title="Dupliquer (créer une copie à la date du jour)">Copier</button>
+      </td>
+    </tr>`).join('');
+  const rec = ops.filter((o) => o.type === 'recette').reduce((s, o) => s + o.montant, 0);
+  const dep = ops.filter((o) => o.type === 'depense').reduce((s, o) => s + o.montant, 0);
+  // avec un filtre de compte : variation du compte (transferts compris) ; sinon recettes − dépenses
+  const cp = $('#fCompte').value;
+  const net = cp ? ops.reduce((s, o) => s + effect(o, cp), 0) : rec - dep;
+  const netLbl = cp ? `variation ${NOM[cp].toLowerCase()}` : 'solde';
+  $('#opsTable tfoot').innerHTML = ops.length
+    ? `<tr><td colspan="7">${ops.length} opération${ops.length > 1 ? 's' : ''} · ${netLbl} <span class="${cls(net)}">${signed(net)}</span></td>
+       <td class="r">${eur(rec)}</td><td class="r">${eur(dep)}</td><td></td></tr>` : '';
+  $('#opsEmpty').classList.toggle('hidden', ops.length > 0);
+  $('#opsEmpty').textContent = state.ops.length
+    ? 'Aucune opération ne correspond aux filtres.'
+    : 'Aucune opération pour cette année. Cliquez sur « + Ajouter une opération » pour commencer.';
+}
+
+// ---------- formulaire opération ----------
+let editingId = null;
+// Adapte le formulaire au type : un transfert n'a ni catégorie, ni moyen de paiement, mais un sens
+function syncForm() {
+  const f = $('#opForm');
+  const transfert = f.type.value === 'transfert';
+  $('#compteWrap').classList.toggle('hidden', transfert);
+  $('#catMoyenRow').classList.toggle('hidden', transfert);
+  $('#sensWrap').classList.toggle('hidden', !transfert);
+  // la case « chèque encaissé » n'apparaît que pour un paiement par chèque
+  $('#encaisseWrap').classList.toggle('hidden', transfert || f.moyen.value !== 'Chèque');
+  $('#dateEncWrap').classList.toggle('hidden', !f.encaisse.checked);
+  if (f.encaisse.checked && !f.date_encaissement.value) f.date_encaissement.value = today();
+  f.libelle.placeholder = transfert ? 'ex : Retrait distributeur' : 'ex : Courses Carrefour';
+}
+$('#opForm').moyen.addEventListener('change', (e) => {
+  // espèces = caisse ; carte, virement, chèque… = banque
+  if (e.target.value) e.target.form.compte.value = e.target.value === 'Espèces' ? 'caisse' : 'banque';
+  syncForm();
+});
+$('#opForm').querySelectorAll('input[name=type]').forEach((r) => r.addEventListener('change', syncForm));
+$('#opForm').encaisse.addEventListener('change', syncForm);
+function openOp(op = null, duplicate = false) {
+  const f = $('#opForm');
+  f.reset();
+  $('#opError').textContent = '';
+  editingId = op && !duplicate ? op.id : null;
+  $('#opTitle').textContent = editingId ? 'Modifier l\'opération' : (duplicate ? 'Copie d\'opération' : 'Nouvelle opération');
+  $('#opDelete').classList.toggle('hidden', !editingId);
+  const defDate = state.year === new Date().getFullYear() || state.locked ? today() : `${state.year}-01-01`;
+  // opération d'un exercice clôturé : consultation seulement
+  const readOnly = !!(editingId && state.locked);
+  $('#opLocked').classList.toggle('hidden', !readOnly);
+  $('#opSave').classList.toggle('hidden', readOnly);
+  if (readOnly) $('#opDelete').classList.add('hidden');
+  if (op) {
+    f.type.value = op.type;
+    f.date.value = duplicate ? defDate : op.date;
+    f.montant.value = (op.montant / 100).toFixed(2).replace('.', ',');
+    f.libelle.value = op.libelle;
+    f.categorie.value = op.categorie;
+    f.moyen.value = op.moyen;
+    f.compte.value = op.compte;
+    f.sens.value = op.compte;
+    f.note.value = op.note;
+    // une copie de chèque repart « non encaissé »
+    f.encaisse.checked = duplicate ? false : !!op.encaisse;
+    f.date_encaissement.value = duplicate ? '' : (op.date_encaissement || '');
+  } else {
+    f.date.value = defDate;
+  }
+  syncForm();
+  $('#opDialog').showModal();
+  f.montant.focus();
+  f.montant.select();
+}
+
+$('#opForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const body = {
+    type: f.type.value, date: f.date.value,
+    montant: f.montant.value.replace(/\s/g, '').replace('€', '').replace(',', '.'),
+    libelle: f.libelle.value, categorie: f.categorie.value, moyen: f.moyen.value, note: f.note.value,
+    encaisse: f.encaisse.checked,
+    date_encaissement: f.encaisse.checked ? f.date_encaissement.value : null,
+    compte: f.type.value === 'transfert' ? f.sens.value : f.compte.value,
+  };
+  try {
+    if (editingId) await api(`/api/operations/${editingId}`, { method: 'PUT', body });
+    else await api('/api/operations', { method: 'POST', body });
+    $('#opDialog').close();
+    toast(editingId ? 'Opération modifiée' : 'Opération ajoutée');
+    const y = Number(body.date.slice(0, 4));
+    await loadYears();
+    await loadYear(y);
+  } catch (err) {
+    $('#opError').textContent = err.message;
+  }
+});
+
+$('#opDelete').addEventListener('click', async () => {
+  if (!editingId || !confirm('Supprimer définitivement cette opération ?')) return;
+  await api(`/api/operations/${editingId}`, { method: 'DELETE' });
+  $('#opDialog').close();
+  toast('Opération supprimée');
+  await loadYear(state.year);
+});
+$('#opCancel').addEventListener('click', () => $('#opDialog').close());
+
+// clic sur une ligne = modifier, bouton Copier = dupliquer
+$('#opsTable tbody').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-id]');
+  if (!tr) return;
+  const op = state.ops.find((o) => o.id === Number(tr.dataset.id));
+  if (e.target.dataset.act === 'encaisse') {
+    // case cochée = chèque passé en banque
+    const checked = e.target.checked;
+    api(`/api/operations/${op.id}/encaisse`, { method: 'POST', body: { encaisse: checked } })
+      .then(() => { toast(checked ? 'Chèque marqué encaissé' : 'Chèque marqué en attente'); return loadYear(state.year); })
+      .catch((err) => { e.target.checked = !checked; toast(err.message); });
+    return;
+  }
+  if (e.target.closest('td.c')) return; // clic à côté de la case : ne rien ouvrir
+  openOp(op, e.target.dataset.act === 'dup');
+});
+
+// ---------- navigation & menu ----------
+$('#addBtn').addEventListener('click', () => openOp());
+$('#yearSelect').addEventListener('change', (e) => loadYear(Number(e.target.value)));
+$('#prevYear').addEventListener('click', () => {
+  const y = state.year - 1;
+  if (!state.years.includes(y)) state.years.push(y);
+  state.years.sort();
+  loadYear(y);
+});
+$('#nextYear').addEventListener('click', () => {
+  const y = state.year + 1;
+  if (!state.years.includes(y)) state.years.push(y);
+  state.years.sort();
+  loadYear(y);
+});
+['#fSearch', '#fType', '#fMonth', '#fCat', '#fCompte'].forEach((s) => $(s).addEventListener('input', renderOps));
+
+$('#menuBtn').addEventListener('click', (e) => { e.stopPropagation(); $('#menuList').classList.toggle('hidden'); });
+document.addEventListener('click', () => $('#menuList').classList.add('hidden'));
+$('#exportYear').addEventListener('click', (e) => { e.preventDefault(); location.href = `/api/export.csv?year=${state.year}`; });
+$('#logout').addEventListener('click', async (e) => {
+  e.preventDefault();
+  await api('/api/logout', { method: 'POST' });
+  showAuth();
+});
+$('#changePw').addEventListener('click', (e) => {
+  e.preventDefault();
+  $('#pwForm').reset();
+  $('#pwError').textContent = '';
+  $('#pwDialog').showModal();
+});
+// ---------- solde de départ ----------
+function openOpening() {
+  const f = $('#openingForm');
+  f.reset();
+  $('#openingError').textContent = '';
+  f.year.value = state.opening ? state.opening.year : state.year;
+  for (const c of COMPTES) f[c].value = state.opening ? (state.opening[c] / 100).toFixed(2).replace('.', ',') : '';
+  $('#openingDelete').classList.toggle('hidden', !state.opening);
+  $('#openingDialog').showModal();
+  f.banque.focus();
+}
+// ---------- restauration d'une sauvegarde ----------
+$('#restoreLink').addEventListener('click', (e) => { e.preventDefault(); $('#restoreFile').click(); });
+$('#restoreFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const ok = confirm(`Restaurer la sauvegarde « ${file.name} » ?\n\n`
+    + 'Toutes les données actuelles seront remplacées par celles de la sauvegarde.\n'
+    + 'Par sécurité, une copie des données actuelles est faite automatiquement dans le dossier « data » du PC.\n'
+    + 'Le mot de passe reste celui que vous utilisez maintenant.');
+  if (!ok) return;
+  try {
+    const res = await fetch('/api/restore', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Erreur');
+    alert(`Sauvegarde restaurée : ${data.operations} opération${data.operations > 1 ? 's' : ''}.\n\n`
+      + `Les données d'avant ont été copiées dans data/${data.safety} sur le PC.`);
+    location.reload();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+$('#lockLink').addEventListener('click', (e) => {
+  e.preventDefault();
+  if (state.locked) toggleLock(false, state.locked.year); else toggleLock(true);
+});
+$('#openingLink').addEventListener('click', (e) => { e.preventDefault(); openOpening(); });
+$('#openingCancel').addEventListener('click', () => $('#openingDialog').close());
+$('#openingForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    await api('/api/opening', { method: 'POST', body: { year: f.year.value, banque: f.banque.value, caisse: f.caisse.value } });
+    $('#openingDialog').close();
+    toast('Solde de départ enregistré');
+    await loadYears();
+    await loadYear(state.year);
+  } catch (err) {
+    $('#openingError').textContent = err.message;
+  }
+});
+$('#openingDelete').addEventListener('click', async () => {
+  if (!confirm('Retirer le solde de départ ?')) return;
+  await api('/api/opening', { method: 'POST', body: { remove: true } });
+  $('#openingDialog').close();
+  toast('Solde de départ retiré');
+  await loadYear(state.year);
+});
+
+$('#pwCancel').addEventListener('click', () => $('#pwDialog').close());
+$('#pwForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await api('/api/password', { method: 'POST', body: { current: e.target.current.value, next: e.target.next.value } });
+    $('#pwDialog').close();
+    toast('Mot de passe modifié');
+  } catch (err) {
+    $('#pwError').textContent = err.message;
+  }
+});
+
+// raccourci : touche « n » pour ajouter
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'n' && !e.ctrlKey && !e.metaKey && !document.querySelector('dialog[open]') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+    e.preventDefault();
+    openOp();
+  }
+});
+
+// ---------- démarrage ----------
+(async () => {
+  const me = await fetch('/api/me').then((r) => r.json());
+  if (me.logged) startApp(); else showAuth();
+})();

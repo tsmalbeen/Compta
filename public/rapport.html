@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compte rendu financier</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>€</text></svg>">
+  <link rel="stylesheet" href="rapport.css">
+</head>
+<body>
+
+<!-- Barre d'outils (non imprimée) -->
+<div class="toolbar no-print">
+  <a class="btn" href="/" id="backBtn">← Retour</a>
+  <label class="inline">Exercice <select id="yearSelect"></select></label>
+  <label class="inline check"><input type="checkbox" id="withDetail"> Joindre le détail des opérations en annexe</label>
+  <span class="spacer"></span>
+  <span class="hint">Les zones en pointillés se modifient en cliquant dessus.</span>
+  <button class="btn primary" id="printBtn">🖨 Imprimer / PDF</button>
+</div>
+
+<article class="sheet" id="sheet">
+  <header class="doc-head">
+    <div class="asso" contenteditable="true" data-field="asso" data-placeholder="Nom de l'association"></div>
+    <h1>Compte rendu financier</h1>
+    <p class="period" id="period"></p>
+    <p class="sub">Présenté à l'assemblée générale</p>
+    <p class="status" id="status"></p>
+  </header>
+
+  <section>
+    <h2><span>1</span>Synthèse de l'exercice</h2>
+    <div class="summary" id="summary"></div>
+    <p class="lead" id="summaryText"></p>
+  </section>
+
+  <section>
+    <h2><span>2</span>Compte de recettes et de dépenses</h2>
+    <p class="method">Comptabilité tenue en recettes et dépenses (comptabilité de trésorerie) : chaque opération est
+      enregistrée à sa date, et chacune porte un numéro de pièce qui renvoie à son justificatif.</p>
+    <h3>Dépenses</h3>
+    <table class="fin" id="tDep"></table>
+    <h3>Recettes</h3>
+    <table class="fin" id="tRec"></table>
+    <h3>Résultat</h3>
+    <table class="fin keep" id="tRes"></table>
+  </section>
+
+  <section>
+    <h2><span>3</span>Trésorerie</h2>
+    <table class="fin keep" id="tTreso"></table>
+    <div id="tresoNotes"></div>
+  </section>
+
+  <section>
+    <h2><span>4</span>Évolution mois par mois</h2>
+    <table class="fin compact" id="tMonths"></table>
+  </section>
+
+  <section id="noteSection">
+    <h2><span>5</span>Commentaires du trésorier</h2>
+    <div class="note" contenteditable="true" data-field="note"
+         data-placeholder="Cliquez ici pour rédiger vos commentaires : faits marquants de l'année, explication des principaux écarts, projets et budget prévisionnel…"></div>
+  </section>
+
+  <section class="signatures">
+    <p>Comptes arrêtés par le/la trésorier(e) et soumis à l'approbation de l'assemblée générale.</p>
+    <p id="madeOn"></p>
+    <div class="sig-row">
+      <div class="sig">
+        <div class="sig-role">Le/La trésorier(e)</div>
+        <div class="sig-name" contenteditable="true" data-field="tresorier" data-placeholder="Nom"></div>
+        <div class="sig-space">Signature</div>
+      </div>
+      <div class="sig">
+        <div class="sig-role">Le/La président(e)</div>
+        <div class="sig-name" contenteditable="true" data-field="president" data-placeholder="Nom"></div>
+        <div class="sig-space">Signature</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="annex" class="annex hidden">
+    <h2><span>A</span>Annexe : détail des opérations</h2>
+    <table class="fin compact detail" id="tDetail"></table>
+  </section>
+</article>
+
+<div id="toast" class="toast hidden no-print"></div>
+<script src="rapport.js"></script>
+</body>
+</html>
