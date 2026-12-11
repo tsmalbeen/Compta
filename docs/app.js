@@ -46,8 +46,8 @@ function toast(msg) {
 // ---------- état ----------
 const state = { year: new Date().getFullYear(), years: [], report: 0, ops: [], categories: [] };
 
-// ---------- connexion ----------
-// step : 'config' (base pas encore reliée) | 'login' | 'password' (choisir un mot de passe) | 'ready'
+// ---------- connexion, création de compte, choix de la compta ----------
+// step : 'config' | 'login' | 'signup' | 'confirm' | 'password' | 'choose' | 'ready'
 function showStep(step, message = '') {
   if (step === 'ready') return startApp();
   $('#app').classList.add('hidden');
@@ -60,40 +60,69 @@ function showStep(step, message = '') {
     box.querySelectorAll('button').forEach((x) => { x.disabled = true; });
     try {
       const next = await fn();
-      if (next) showStep(next);
+      if (next) return showStep(next);
     } catch (e) {
       $('#authError').textContent = e.message;
-    } finally {
-      box.querySelectorAll('button').forEach((x) => { x.disabled = false; });
     }
+    box.querySelectorAll('button').forEach((x) => { x.disabled = false; });
   };
+  const lastEmail = localStorage.getItem('compta-last-email') || '';
+  const rememberEmail = (v) => localStorage.setItem('compta-last-email', String(v).trim());
+
   if (step === 'config') {
     $('#authText').innerHTML = `<p>L'application n'est pas encore reliée à sa base de données : il faut compléter le fichier
       <b>config.js</b> (voir le guide GUIDE-EN-LIGNE.md).</p>
       <p>Pour essayer en attendant, ouvrez le <a href="?demo">mode démo</a> (données gardées dans ce navigateur).</p>`;
   } else if (step === 'login') {
-    $('#authText').innerHTML = '<p>Connectez-vous pour accéder aux comptes de l\'association.</p>';
+    $('#authText').innerHTML = '<p>Connectez-vous pour accéder à vos comptas.</p>';
     box.innerHTML = `<form id="loginForm" class="auth-form">
         <label>Email <input type="email" name="email" autocomplete="username" required></label>
         <label>Mot de passe <input type="password" name="password" autocomplete="current-password" required></label>
         <button class="btn primary" type="submit">Se connecter</button>
         <button class="btn link" type="button" id="forgotBtn">Mot de passe oublié ?</button>
+        <hr>
+        <button class="btn" type="button" id="toSignup">Créer un compte</button>
       </form>`;
     const f = $('#loginForm');
-    f.email.value = localStorage.getItem('compta-last-email') || '';
+    f.email.value = lastEmail;
     (f.email.value ? f.password : f.email).focus();
     f.addEventListener('submit', (e) => {
       e.preventDefault();
-      localStorage.setItem('compta-last-email', f.email.value.trim());
+      rememberEmail(f.email.value);
       run(() => Store.login(f.email.value, f.password.value));
     });
     $('#forgotBtn').addEventListener('click', () => run(async () => {
       await Store.forgotPassword(f.email.value);
-      $('#authText').innerHTML = `<p>Un email vient d'être envoyé à <b>${esc(f.email.value.trim())}</b> (s'il correspond à un compte).
+      $('#authText').innerHTML = `<p>Si un compte existe pour <b>${esc(f.email.value.trim())}</b>, un email vient de lui être envoyé.
         Ouvrez le lien qu'il contient pour choisir un nouveau mot de passe.</p>`;
     }));
+    $('#toSignup').addEventListener('click', () => showStep('signup'));
+  } else if (step === 'signup') {
+    $('#authText').innerHTML = '<p>Créez votre compte. Vous pourrez ensuite créer votre compta, et la partager si besoin.</p>';
+    box.innerHTML = `<form id="signupForm" class="auth-form">
+        <label>Email <input type="email" name="email" autocomplete="username" required></label>
+        <label>Mot de passe (8 caractères minimum) <input type="password" name="p1" autocomplete="new-password" minlength="8" required></label>
+        <label>Confirmer le mot de passe <input type="password" name="p2" autocomplete="new-password" minlength="8" required></label>
+        <button class="btn primary" type="submit">Créer mon compte</button>
+        <button class="btn link" type="button" id="toLogin">J'ai déjà un compte</button>
+      </form>`;
+    const f = $('#signupForm');
+    f.email.focus();
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (f.p1.value !== f.p2.value) { $('#authError').textContent = 'Les deux mots de passe sont différents.'; return; }
+      rememberEmail(f.email.value);
+      run(() => Store.signup(f.email.value, f.p1.value));
+    });
+    $('#toLogin').addEventListener('click', () => showStep('login'));
+  } else if (step === 'confirm') {
+    $('#authText').innerHTML = `<p>✉️ <b>Compte créé.</b> Un email de confirmation vient d'être envoyé à
+      <b>${esc(lastEmail)}</b>.</p><p>Ouvrez le lien qu'il contient : il vous ramène ici, connecté.
+      Pensez à regarder dans les courriers indésirables.</p>`;
+    box.innerHTML = '<button class="btn" type="button" id="toLogin">Retour à la connexion</button>';
+    $('#toLogin').addEventListener('click', () => showStep('login'));
   } else if (step === 'password') {
-    $('#authText').innerHTML = '<p>Choisissez votre mot de passe (8 caractères minimum).</p>';
+    $('#authText').innerHTML = '<p>Choisissez votre nouveau mot de passe (8 caractères minimum).</p>';
     box.innerHTML = `<form id="pwForm" class="auth-form">
         <label>Nouveau mot de passe <input type="password" name="p1" autocomplete="new-password" minlength="8" required></label>
         <label>Confirmer <input type="password" name="p2" autocomplete="new-password" minlength="8" required></label>
@@ -106,6 +135,31 @@ function showStep(step, message = '') {
       if (f.p1.value !== f.p2.value) { $('#authError').textContent = 'Les deux mots de passe sont différents.'; return; }
       run(() => Store.setPassword(f.p1.value));
     });
+  } else if (step === 'choose') {
+    $('#authText').innerHTML = `<p>Connecté : <b>${esc(Store.userName)}</b></p><p>Chargement de vos comptas…</p>`;
+    Store.listComptas().then((list) => {
+      $('#authText').innerHTML = `<p>Connecté : <b>${esc(Store.userName)}</b></p>` + (list.length
+        ? '<p>Choisissez la compta à ouvrir :</p>'
+        : '<p>Vous n\'avez pas encore de compta. Créez la vôtre (par exemple au nom de l\'association) :</p>');
+      box.innerHTML = list.map((c) => `<button class="btn compta-choice" type="button" data-id="${esc(c.id)}">
+          <b>${esc(c.nom)}</b><span class="muted">${esc(c.roleLabel)}</span></button>`).join('')
+        + `<form id="newForm" class="auth-form ${list.length ? 'hidden' : ''}">
+            <label>Nom de la nouvelle compta <input type="text" name="nom" maxlength="100" required placeholder="ex. : Association des …"></label>
+            <button class="btn primary" type="submit">Créer la compta</button>
+          </form>`
+        + (list.length ? '<button class="btn link" type="button" id="showNew">+ Créer une nouvelle compta</button>' : '')
+        + '<button class="btn link" type="button" id="chooseLogout">Se déconnecter</button>';
+      box.querySelectorAll('.compta-choice').forEach((b) => b.addEventListener('click', () => run(() => Store.openCompta(b.dataset.id))));
+      const f = $('#newForm');
+      if (!list.length) f.nom.focus();
+      f.addEventListener('submit', (e) => { e.preventDefault(); run(() => Store.createCompta(f.nom.value)); });
+      const sn = $('#showNew');
+      if (sn) sn.addEventListener('click', () => { f.classList.remove('hidden'); sn.remove(); f.nom.focus(); });
+      $('#chooseLogout').addEventListener('click', () => { Store.signOut(); location.href = location.pathname; });
+    }).catch((e) => {
+      $('#authError').textContent = e.message;
+      if (e.code === 'AUTH') showStep('login', e.message);
+    });
   }
 }
 
@@ -116,7 +170,11 @@ async function startApp() {
   document.body.classList.toggle('readonly', Store.readOnly);
   $('#readonlyBanner').classList.toggle('hidden', !Store.readOnly);
   $('#demoBanner').classList.toggle('hidden', !Store.demo);
-  $('#fileInfo').textContent = `Connecté : ${Store.userName}${Store.readOnly ? ' (lecture seule)' : ''}`;
+  document.body.classList.toggle('owner', Store.isOwner);
+  $('#comptaName').textContent = Store.comptaName;
+  document.title = `${Store.comptaName} · Ma Compta`;
+  $('#fileInfo').innerHTML = Store.demo ? 'Mode démo'
+    : `<b>${esc(Store.comptaName)}</b><br>${esc(Store.userName)} · ${esc(Store.roleLabel)}`;
   await loadYears();
   await loadYear(state.year);
 }
@@ -552,6 +610,12 @@ $('#logout').addEventListener('click', (e) => {
   Store.signOut();
   location.href = location.pathname; // retire aussi ?demo
 });
+$('#switchCompta').addEventListener('click', (e) => {
+  e.preventDefault();
+  if (Store.demo) { alert('En mode démo, il n\'y a qu\'une compta.'); return; }
+  Store.leaveCompta();
+  showStep('choose');
+});
 $('#changePassword').addEventListener('click', (e) => {
   e.preventDefault();
   if (Store.demo) { alert('En mode démo, il n\'y a pas de compte.'); return; }
@@ -631,7 +695,71 @@ document.addEventListener('keydown', (e) => {
     showStep(await Store.init());
   } catch (e) {
     // compte sans accès, lien expiré, base injoignable… : retour à l'écran de connexion avec le message
+    if (e.code === 'NOCOMPTA') { showStep('choose'); return; }
     if (e.code !== 'LINK' && e.code !== 'AUTH') Store.signOut();
     showStep('login', e.message);
   }
 })();
+
+// ---------- paramètres et partage de la compta (propriétaire) ----------
+const ROLE_LABEL = { editeur: 'éditeur (peut saisir)', lecteur: 'lecteur (consultation)' };
+async function renderShares() {
+  const list = $('#shareList');
+  list.innerHTML = '<li class="muted">Chargement…</li>';
+  try {
+    const shares = await Store.listShares();
+    list.innerHTML = shares.length ? shares.map((p) => `<li><span>${esc(p.email)}</span>
+        <span class="muted">${esc(ROLE_LABEL[p.role] || p.role)}</span>
+        <button type="button" class="btn small" data-remove="${esc(p.email)}">Retirer</button></li>`).join('')
+      : '<li class="muted">Cette compta n\'est partagée avec personne.</li>';
+    list.querySelectorAll('[data-remove]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(`Retirer l'accès de ${b.dataset.remove} ?`)) return;
+      try { await Store.removeShare(b.dataset.remove); renderShares(); } catch (e) { $('#shareError').textContent = e.message; }
+    }));
+  } catch (e) { list.innerHTML = ''; $('#shareError').textContent = e.message; }
+}
+$('#shareLink').addEventListener('click', (e) => {
+  e.preventDefault();
+  if (!Store.isOwner) return;
+  $('#shareError').textContent = '';
+  $('#renameForm').nom.value = Store.comptaName;
+  $('#shareForm').reset();
+  $('#shareDialog').showModal();
+  renderShares();
+});
+$('#shareClose').addEventListener('click', () => $('#shareDialog').close());
+$('#renameForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#shareError').textContent = '';
+  try {
+    await Store.renameCompta(e.target.nom.value);
+    $('#comptaName').textContent = Store.comptaName;
+    document.title = `${Store.comptaName} · Ma Compta`;
+    $('#fileInfo').innerHTML = `<b>${esc(Store.comptaName)}</b><br>${esc(Store.userName)} · ${esc(Store.roleLabel)}`;
+    toast('Compta renommée');
+  } catch (err) { $('#shareError').textContent = err.message; }
+});
+$('#shareForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  $('#shareError').textContent = '';
+  try {
+    await Store.addShare(f.email.value, f.role.value);
+    toast('Accès ajouté');
+    f.reset();
+    renderShares();
+  } catch (err) { $('#shareError').textContent = err.message; }
+});
+$('#deleteCompta').addEventListener('click', async () => {
+  const nom = Store.comptaName;
+  const typed = prompt(`Supprimer définitivement la compta « ${nom} » et toutes ses opérations ?\n\n`
+    + 'Cette action est irréversible. Téléchargez une sauvegarde avant si besoin.\n\n'
+    + 'Pour confirmer, tapez le nom de la compta :');
+  if (typed === null) return;
+  if (typed.trim() !== nom) { alert('Le nom ne correspond pas : rien n\'a été supprimé.'); return; }
+  try {
+    await Store.deleteCompta();
+    $('#shareDialog').close();
+    showStep('choose');
+  } catch (err) { $('#shareError').textContent = err.message; }
+});

@@ -1,8 +1,8 @@
 'use strict';
 // =====================================================================================
 // Couche de données de la version en ligne.
-// Les données sont un document JSON rangé dans une petite base Supabase (une seule ligne
-// de la table « compta »), ou dans le navigateur en mode démo. Ce fichier remplace le
+// Les données sont un document JSON rangé dans une petite base Supabase (une ligne de la
+// table « comptas » par compta), ou dans le navigateur en mode démo. Ce fichier remplace le
 // serveur de la version « PC » : il reproduit ses règles (validation, soldes, clôture,
 // chèques…) et expose la même fonction api(chemin).
 // =====================================================================================
@@ -65,15 +65,24 @@ const Store = (() => {
     return out;
   }
 
-  // ---------- Supabase : connexion (email + mot de passe) ----------
+  // ---------- Supabase : comptes utilisateurs (email + mot de passe) ----------
   // La session est gardée dans ce navigateur (jeton renouvelé automatiquement) jusqu'à « Se déconnecter ».
   const SESSION_KEY = 'compta-session';
+  const CURRENT_KEY = 'compta-courante';
   const getSession = () => JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+  function jwtPayload(t) {
+    try {
+      const p = String(t).split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      return JSON.parse(decodeURIComponent(escape(atob(p))));
+    } catch { return {}; }
+  }
   function setSession(r) {
+    const p = jwtPayload(r.access_token);
     const s = {
       access_token: r.access_token, refresh_token: r.refresh_token,
       exp: Date.now() + ((Number(r.expires_in) || 3600) - 60) * 1000,
-      email: (r.user && r.user.email) || (getSession() || {}).email || '',
+      email: (r.user && r.user.email) || p.email || '',
+      uid: (r.user && r.user.id) || p.sub || '',
     };
     localStorage.setItem(SESSION_KEY, JSON.stringify(s));
     return s;
@@ -91,6 +100,17 @@ const Store = (() => {
       return j.msg || j.message || j.error_description || j.error || res.statusText;
     } catch { return res.statusText; }
   }
+  // messages de Supabase les plus courants, en français
+  function frAuthError(msg) {
+    const m = String(msg || '');
+    if (/already registered|already been registered|already exists/i.test(m)) return 'Un compte existe déjà avec cet email : connectez-vous (ou « Mot de passe oublié ? »).';
+    if (/email not confirmed/i.test(m)) return 'Cet email n\'est pas encore confirmé : ouvrez le lien reçu par email lors de la création du compte.';
+    if (/rate limit|too many|security purposes/i.test(m)) return 'Trop de demandes en peu de temps : réessayez dans quelques minutes.';
+    if (/password should be|weak password|at least/i.test(m)) return 'Mot de passe trop faible : au moins 8 caractères, en mélangeant lettres et chiffres.';
+    if (/invalid.*email|email.*invalid/i.test(m)) return 'Adresse email invalide.';
+    if (/signups not allowed|signup.*disabled/i.test(m)) return 'La création de comptes est désactivée sur cette application.';
+    return m;
+  }
 
   // appels au service de connexion de Supabase
   async function auth(path, body, accessToken) {
@@ -99,7 +119,7 @@ const Store = (() => {
     const res = await netFetch(`${URL_BASE}/auth/v1/${path}`, {
       method: path === 'user' ? 'PUT' : 'POST', headers, body: JSON.stringify(body || {}),
     });
-    if (!res.ok) throw Object.assign(err(await errorText(res)), { status: res.status });
+    if (!res.ok) throw Object.assign(err(frAuthError(await errorText(res))), { status: res.status });
     return res.status === 204 ? null : res.json().catch(() => null);
   }
 
@@ -125,24 +145,32 @@ const Store = (() => {
 
   // appels à la base (API REST de Supabase), avec un nouvel essai si le jeton vient d'expirer
   async function db(path, opts = {}, retry = true) {
+    const headers = {
+      apikey: KEY, Authorization: `Bearer ${await accessToken()}`,
+      'Content-Type': 'application/json', Prefer: 'return=representation',
+    };
+    if (opts.prefer) headers.Prefer += ',' + opts.prefer;
     const res = await netFetch(`${URL_BASE}/rest/v1/${path}`, {
-      method: opts.method || 'GET',
-      headers: {
-        apikey: KEY, Authorization: `Bearer ${await accessToken()}`,
-        'Content-Type': 'application/json', Prefer: 'return=representation',
-      },
+      method: opts.method || 'GET', headers,
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     });
     if (res.status === 401 && retry) { await refresh(); return db(path, opts, false); }
     if (res.status === 401) { clearSession(); throw err('Votre session a expiré.', 'AUTH'); }
-    if (!res.ok) throw Object.assign(err('Base de données : ' + await errorText(res)), { status: res.status });
-    return res.json();
+    if (!res.ok) {
+      const m = await errorText(res);
+      if (/row-level security/i.test(m)) throw err('Action refusée : vous n\'avez pas les droits nécessaires (10 comptas maximum par compte).');
+      throw Object.assign(err('Base de données : ' + m), { status: res.status });
+    }
+    return res.status === 204 ? null : res.json();
   }
 
-  // ---------- données : base Supabase ou démo ----------
-  // write() renvoie la nouvelle version, ou null si les données ont changé entre-temps
+  // ---------- comptas : base Supabase ou démo ----------
+  // file = { id, nom, role, version, canEdit } ; write() renvoie la nouvelle version, ou null si
+  // les données ont changé entre-temps (autre appareil).
+  const ROLES = { proprietaire: 'propriétaire', editeur: 'éditeur', lecteur: 'lecteur' };
   const backend = DEMO ? {
-    async open() { return { ...(await this.read()), name: 'Démo (dans ce navigateur)', canEdit: true }; },
+    async list() { return [{ id: 'demo', nom: 'Démo (dans ce navigateur)', role: 'proprietaire' }]; },
+    async open() { return { id: 'demo', nom: 'Démo (dans ce navigateur)', role: 'proprietaire', ...(await this.read()) }; },
     async read() {
       const raw = localStorage.getItem('compta-demo-data');
       return { version: localStorage.getItem('compta-demo-version') || '0', content: raw ? JSON.parse(raw) : emptyData() };
@@ -155,24 +183,20 @@ const Store = (() => {
       return v;
     },
   } : {
-    async open() {
-      const roles = await db('membres?select=role');
-      if (!roles.length) {
-        throw err(`Le compte ${getSession().email} n'a pas encore accès aux comptes de l'association. `
-          + 'Le trésorier doit l\'ajouter dans la table « membres » de Supabase.', 'NOACCESS');
-      }
-      return { ...(await this.read()), name: getSession().email, canEdit: roles[0].role === 'editeur' };
+    async list() { return db('rpc/mes_comptas', { method: 'POST', body: {} }); },
+    async open(id) {
+      const list = await this.list();
+      const meta = list.find((c) => String(c.id) === String(id));
+      if (!meta) throw err('Cette compta n\'existe plus ou n\'est plus partagée avec vous.', 'NOCOMPTA');
+      return { id: meta.id, nom: meta.nom, role: meta.role, ...(await this.read(meta.id)) };
     },
-    async read() {
-      const rows = await db('compta?id=eq.1&select=data,version');
-      if (!rows.length) {
-        throw err('La base ne contient pas encore de données : lancez le script d\'installation '
-          + '(GUIDE-EN-LIGNE.md, étape 2).', 'NOACCESS');
-      }
+    async read(id = file.id) {
+      const rows = await db(`comptas?id=eq.${Number(id)}&select=data,version`);
+      if (!rows.length) throw err('Cette compta n\'existe plus ou n\'est plus partagée avec vous.', 'NOCOMPTA');
       return { version: String(rows[0].version), content: rows[0].data };
     },
     async write(content, version) {
-      const rows = await db(`compta?id=eq.1&version=eq.${Number(version)}`, {
+      const rows = await db(`comptas?id=eq.${Number(file.id)}&version=eq.${Number(version)}&select=version`, {
         method: 'PATCH',
         body: { data: content, version: Number(version) + 1, updated_at: new Date().toISOString(), updated_by: getSession().email },
       });
@@ -180,10 +204,12 @@ const Store = (() => {
     },
   };
 
-  async function open() {
-    const r = await backend.open();
+  async function openCompta(id) {
+    const r = await backend.open(id);
     data = normalize(r.content);
-    file = { name: r.name, version: r.version, canEdit: r.canEdit };
+    file = { id: r.id, nom: r.nom, role: r.role, version: r.version, canEdit: r.role === 'proprietaire' || r.role === 'editeur' };
+    if (!DEMO) localStorage.setItem(CURRENT_KEY, String(r.id));
+    return 'ready';
   }
 
   // Enregistrement avec protection contre l'écrasement : l'écriture n'a lieu que si les données
@@ -191,7 +217,7 @@ const Store = (() => {
   let queue = Promise.resolve();
   function persist(draft) {
     const run = async () => {
-      if (!file.canEdit) throw err('Vous avez accès aux comptes en lecture seule.');
+      if (!file.canEdit) throw err('Vous avez accès à cette compta en lecture seule.');
       const v = await backend.write(draft, file.version);
       if (v !== null) { file.version = v; data = draft; return; }
       const r = await backend.read();
@@ -206,10 +232,63 @@ const Store = (() => {
     return p;
   }
 
+  // ---------- choix, création, partage des comptas ----------
+  async function listComptas() {
+    return (await backend.list()).map((c) => ({ ...c, roleLabel: ROLES[c.role] || c.role }));
+  }
+  async function createCompta(nom) {
+    nom = String(nom || '').trim();
+    if (!nom) throw err('Donnez un nom à la compta (par exemple le nom de l\'association).');
+    if (nom.length > 100) throw err('Nom trop long (100 caractères maximum).');
+    const rows = await db('comptas?select=id', { method: 'POST', body: { nom, data: emptyData() } });
+    return openCompta(rows[0].id);
+  }
+  function ownerOnly() {
+    if (DEMO) throw err('En mode démo, il n\'y a ni partage ni comptes.');
+    if (!file || file.role !== 'proprietaire') throw err('Seul le propriétaire de la compta peut faire cela.');
+  }
+  async function renameCompta(nom) {
+    ownerOnly();
+    nom = String(nom || '').trim();
+    if (!nom || nom.length > 100) throw err('Nom invalide (1 à 100 caractères).');
+    await db(`comptas?id=eq.${Number(file.id)}&select=id`, { method: 'PATCH', body: { nom } });
+    file.nom = nom;
+  }
+  async function deleteCompta() {
+    ownerOnly();
+    await db(`comptas?id=eq.${Number(file.id)}`, { method: 'DELETE' });
+    localStorage.removeItem(CURRENT_KEY);
+    file = null; data = null;
+  }
+  async function listShares() {
+    ownerOnly();
+    return db(`partages?compta_id=eq.${Number(file.id)}&select=email,role&order=email`);
+  }
+  async function addShare(email, role) {
+    ownerOnly();
+    email = String(email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw err('Adresse email invalide.');
+    if (email === getSession().email.toLowerCase()) throw err('C\'est votre propre adresse : vous avez déjà accès.');
+    if (!['editeur', 'lecteur'].includes(role)) throw err('Rôle invalide.');
+    await db('partages?on_conflict=compta_id,email&select=email', {
+      method: 'POST', prefer: 'resolution=merge-duplicates', body: { compta_id: Number(file.id), email, role },
+    });
+  }
+  async function removeShare(email) {
+    ownerOnly();
+    await db(`partages?compta_id=eq.${Number(file.id)}&email=eq.${encodeURIComponent(email)}`, { method: 'DELETE' });
+  }
+  function leaveCompta() {
+    localStorage.removeItem(CURRENT_KEY);
+    file = null; data = null;
+  }
+
   // ---------- démarrage et connexion ----------
-  // Lien reçu par email (invitation ou mot de passe oublié) : il ouvre le site avec un jeton
-  // dans l'adresse ; on garde la session et on fait choisir un mot de passe.
+  // Lien reçu par email (confirmation d'inscription, invitation ou mot de passe oublié) : il ouvre
+  // le site avec un jeton dans l'adresse ; on garde la session (et on fait choisir un mot de passe
+  // si besoin).
   let mustSetPassword = false;
+  let linkType = '';
   function readLinkFromEmail() {
     const h = new URLSearchParams(location.hash.slice(1));
     if (!h.get('access_token') && !h.get('error_description')) return;
@@ -218,42 +297,63 @@ const Store = (() => {
       throw err('Ce lien est invalide ou a expiré (' + h.get('error_description').replace(/\+/g, ' ')
         + '). Demandez un nouveau lien.', 'LINK');
     }
-    let email = '';
-    try {
-      const payload = h.get('access_token').split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-      email = JSON.parse(decodeURIComponent(escape(atob(payload)))).email || '';
-    } catch { /* jeton illisible : l'email sera vide */ }
-    setSession({ access_token: h.get('access_token'), refresh_token: h.get('refresh_token'), expires_in: h.get('expires_in'), user: { email } });
-    mustSetPassword = ['invite', 'recovery', 'signup', 'magiclink'].includes(h.get('type'));
+    setSession({ access_token: h.get('access_token'), refresh_token: h.get('refresh_token'), expires_in: h.get('expires_in') });
+    linkType = h.get('type') || '';
+    mustSetPassword = ['invite', 'recovery'].includes(linkType);
   }
 
-  // renvoie l'étape à afficher : 'config' | 'login' | 'password' | 'ready'
+  // ouvre la dernière compta utilisée, sinon fait choisir ; renvoie l'étape à afficher
+  async function afterLogin() {
+    if (mustSetPassword) return 'password';
+    const last = localStorage.getItem(CURRENT_KEY);
+    if (last) {
+      try { return await openCompta(last); } catch (e) {
+        if (e.code !== 'NOCOMPTA') throw e;
+        localStorage.removeItem(CURRENT_KEY);
+      }
+    }
+    const list = await backend.list();
+    if (list.length === 1) return openCompta(list[0].id);
+    return 'choose';
+  }
+
+  // renvoie l'étape à afficher : 'config' | 'login' | 'password' | 'choose' | 'ready'
   async function init() {
-    if (DEMO) { await open(); return 'ready'; }
+    if (DEMO) return openCompta('demo');
     if (!configured) return 'config';
     readLinkFromEmail();
     if (!getSession()) return 'login';
-    if (mustSetPassword) return 'password';
-    await open();
-    return 'ready';
+    return afterLogin();
   }
   async function login(email, password) {
     if (!email || !password) throw err('Indiquez votre email et votre mot de passe.');
     try {
       setSession(await auth('token?grant_type=password', { email: email.trim(), password }));
     } catch (e) {
-      if (e.status === 400) throw err('Email ou mot de passe incorrect.');
+      if (e.status === 400 && /invalid/i.test(e.message)) throw err('Email ou mot de passe incorrect.');
       throw e;
     }
-    await open();
-    return 'ready';
+    return afterLogin();
+  }
+  // création de compte : renvoie 'confirm' si Supabase envoie un email de confirmation
+  async function signup(email, password) {
+    email = String(email || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw err('Adresse email invalide.');
+    if (String(password || '').length < 8) throw err('Le mot de passe doit faire au moins 8 caractères.');
+    const back = location.origin + location.pathname;
+    const r = await auth(`signup?redirect_to=${encodeURIComponent(back)}`, { email, password });
+    if (r && r.access_token) { setSession(r); return afterLogin(); }
+    // Supabase répond « comme si » pour un email déjà inscrit (sans identités) : on le signale
+    if (r && Array.isArray(r.identities) && r.identities.length === 0) {
+      throw err('Un compte existe déjà avec cet email : connectez-vous (ou « Mot de passe oublié ? »).');
+    }
+    return 'confirm';
   }
   async function setPassword(password) {
     if (String(password || '').length < 8) throw err('Le mot de passe doit faire au moins 8 caractères.');
     await auth('user', { password }, await accessToken());
     mustSetPassword = false;
-    if (!file) await open();
-    return 'ready';
+    return file ? 'ready' : afterLogin();
   }
   async function forgotPassword(email) {
     if (!/\S+@\S+/.test(email || '')) throw err('Indiquez d\'abord votre adresse email.');
@@ -263,6 +363,7 @@ const Store = (() => {
   function signOut() {
     const s = getSession();
     clearSession();
+    localStorage.removeItem(CURRENT_KEY);
     sessionStorage.removeItem('compta-demo');
     if (s && !DEMO && configured) auth('logout', {}, s.access_token).catch(() => {});
   }
@@ -342,7 +443,7 @@ const Store = (() => {
     const b = opts.body || {};
     if (!data) throw err('Données non chargées.', 'AUTH');
 
-    if (p === '/api/me') return { readOnly: !file.canEdit, fileName: file.name, demo: DEMO };
+    if (p === '/api/me') return { readOnly: !file.canEdit, fileName: file.nom, demo: DEMO };
 
     if (p === '/api/years') {
       const years = new Set(data.operations.map((o) => Number(o.date.slice(0, 4))));
@@ -373,7 +474,7 @@ const Store = (() => {
     if (p === '/api/report-info' && method === 'GET') {
       const year = Number(url.searchParams.get('year')) || new Date().getFullYear();
       const r = data.settings.report;
-      return { asso: r.asso, tresorier: r.tresorier, president: r.president, note: r.notes[year] || '', readOnly: !file.canEdit };
+      return { asso: r.asso || (DEMO ? '' : file.nom), tresorier: r.tresorier, president: r.president, note: r.notes[year] || '', readOnly: !file.canEdit };
     }
 
     // ---- écritures ----
@@ -481,7 +582,8 @@ const Store = (() => {
   }
 
   function downloadBackup() {
-    download(`compta-sauvegarde-${todayIso()}.json`, JSON.stringify(data, null, 1), 'application/json');
+    const slug = String(file.nom || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase();
+    download(`compta-sauvegarde-${DEMO || !slug ? '' : slug + '-'}${todayIso()}.json`, JSON.stringify(data, null, 1), 'application/json');
   }
 
   // remplace toutes les données par celles d'un fichier (sauvegarde ou export de la version PC)
@@ -609,10 +711,15 @@ const Store = (() => {
   }
 
   return {
-    init, login, setPassword, forgotPassword, signOut,
+    init, login, signup, setPassword, forgotPassword, signOut,
+    listComptas, openCompta, createCompta, renameCompta, deleteCompta, leaveCompta,
+    listShares, addShare, removeShare,
     api, downloadBackup, restore, downloadExport,
     get demo() { return DEMO; },
     get readOnly() { return !!file && !file.canEdit; },
-    get userName() { return file ? file.name : ''; },
+    get isOwner() { return !!file && file.role === 'proprietaire' && !DEMO; },
+    get comptaName() { return file ? file.nom : ''; },
+    get roleLabel() { return file ? (ROLES[file.role] || file.role) : ''; },
+    get userName() { return DEMO ? '' : ((getSession() || {}).email || ''); },
   };
 })();

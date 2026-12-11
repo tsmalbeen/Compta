@@ -21,4 +21,4 @@ jobs:
             echo "config.js pas encore rempli : rien à faire"; exit 0
           fi
           curl -sS -o /dev/null -w "Réponse : %{http_code}\n" --fail-with-body \
-            -H "apikey: $KEY" "$URL/rest/v1/compta?select=version&limit=1"
+            -H "apikey: $KEY" "$URL/rest/v1/comptas?select=id&limit=1"

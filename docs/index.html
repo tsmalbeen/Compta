@@ -22,7 +22,7 @@
 <!-- ===== Application ===== -->
 <div id="app" class="hidden">
   <header class="topbar">
-    <div class="brand">Ma Compta</div>
+    <div class="brand">Ma Compta <span id="comptaName" class="compta-name"></span></div>
     <div class="year-nav">
       <button class="btn icon" id="prevYear" title="Année précédente" aria-label="Année précédente">‹</button>
       <select id="yearSelect" aria-label="Année"></select>
@@ -42,6 +42,8 @@
           <a href="#" id="backupLink">Télécharger une sauvegarde</a>
           <a href="#" id="restoreLink" class="write-only">Restaurer / importer des données…</a>
           <input type="file" id="restoreFile" accept=".json,application/json" hidden>
+          <a href="#" id="shareLink" class="owner-only">Partager / gérer cette compta…</a>
+          <a href="#" id="switchCompta">Changer de compta</a>
           <a href="#" id="changePassword">Changer mon mot de passe</a>
           <a href="#" id="logout">Se déconnecter</a>
         </div>
@@ -55,7 +57,7 @@
       <span class="spacer"></span><button class="btn small primary" id="reconnectBtn">Se reconnecter</button>
     </div>
     <div id="readonlyBanner" class="banner hidden">👁 <span><b>Consultation seule.</b>
-      Votre compte a accès aux comptes de l'association en lecture : seul le trésorier peut saisir des opérations.</span></div>
+      Cette compta est partagée avec vous en lecture : vous pouvez tout consulter, mais pas saisir d'opérations.</span></div>
     <div id="demoBanner" class="banner hidden">🧪 <span><b>Mode démo.</b> Les données sont enregistrées
       seulement dans ce navigateur, pas dans la base en ligne.</span></div>
     <div id="lockBanner" class="banner hidden"></div>
@@ -202,6 +204,35 @@
 </dialog>
 
 <!-- ===== Solde de départ ===== -->
+<dialog id="shareDialog">
+  <div class="op-form">
+    <h2>Paramètres de la compta</h2>
+    <form id="renameForm" class="row share-row">
+      <label>Nom <input type="text" name="nom" maxlength="100" required></label>
+      <button type="submit" class="btn">Renommer</button>
+    </form>
+    <h3>Partager</h3>
+    <p class="muted" style="margin:0">Donnez accès à d'autres personnes (président, membres du bureau…) avec leur email.
+      Si elles n'ont pas encore de compte, elles le créent avec <b>ce même email</b> depuis l'écran de connexion
+      (« Créer un compte ») : la compta apparaît alors dans leur liste.</p>
+    <ul id="shareList" class="share-list"></ul>
+    <form id="shareForm" class="row share-row">
+      <label>Email <input type="email" name="email" required placeholder="president@exemple.fr"></label>
+      <label>Droits <select name="role">
+        <option value="lecteur">Lecteur (consultation)</option>
+        <option value="editeur">Éditeur (peut saisir)</option>
+      </select></label>
+      <button type="submit" class="btn primary">Ajouter</button>
+    </form>
+    <p class="error" id="shareError"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn danger" id="deleteCompta">Supprimer la compta…</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="shareClose">Fermer</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="openingDialog">
   <form id="openingForm" method="dialog" class="op-form">
     <h2>Solde de départ</h2>
