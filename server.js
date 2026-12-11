@@ -685,7 +685,7 @@ async function handle(req, res) {
     }
   }
 
-  // Export de toutes les données au format de la version en ligne (Google Drive)
+  // Export de toutes les données au format de la version en ligne
   if (p === '/api/export.json') {
     const notes = {};
     for (const r of db.prepare("SELECT key, value FROM settings WHERE key LIKE 'report_note_%'").all()) {

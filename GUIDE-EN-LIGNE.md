@@ -1,106 +1,77 @@
-# Mettre Ma Compta en ligne (GitHub Pages + Google Drive)
+# Mettre Ma Compta en ligne (GitHub Pages + Supabase)
 
 La version en ligne se trouve dans le dossier **`docs/`**. Une fois installée :
 
-- le site est accessible partout, à une adresse du type `https://votre-pseudo.github.io/compta/` ;
-- les données sont dans **un fichier de votre Google Drive** (« Ma Compta - données.json ») ;
-- on se connecte avec son **compte Google** ;
-- le trésorier, qui a le droit de modifier le fichier, saisit les opérations. Les personnes
-  avec qui le fichier est partagé en **lecture** consultent les comptes, sans pouvoir rien modifier ;
-- le site lui-même ne contient aucune donnée : sans le fichier Drive, il est vide.
+- le site est accessible partout, à l'adresse **https://tsmalbeen.github.io/Compta/** ;
+- les données sont rangées dans une **petite base de données Supabase** (gratuite, sans carte bancaire) ;
+- chaque personne se connecte avec **son email et son mot de passe** ;
+- le trésorier (rôle **éditeur**) saisit les opérations, et les autres membres du bureau
+  (rôle **lecteur**) consultent les comptes sans rien pouvoir modifier ;
+- le site lui-même ne contient aucune donnée.
 
-Comptez environ 30 minutes. Les étapes 1 à 3 ne se font qu'une fois.
+Comptez environ 15 minutes. Tout ne se fait qu'une fois.
 
 ---
 
-## Étape 1 : publier le site sur GitHub
+## Étape 1 : activer le site sur GitHub
 
-Le code est déjà envoyé sur le dépôt **https://github.com/tsmalbeen/Compta** : le dossier
-`data/`, qui contient les comptes de l'association, est exclu et n'est jamais envoyé.
+Le code est sur **https://github.com/tsmalbeen/Compta**. Le dossier `data/`, qui contient les comptes
+de la version PC, est exclu et n'est jamais envoyé.
 
-1. Ouvrez https://github.com/tsmalbeen/Compta › **Settings**. Tout en bas de la page
-   *General*, vérifiez que le dépôt est **Public**. C'est obligatoire pour GitHub Pages sur un
-   compte gratuit, et sans risque, car le dépôt ne contient **aucune donnée**.
+1. Ouvrez https://github.com/tsmalbeen/Compta › **Settings**. Tout en bas de la page *General*,
+   vérifiez que le dépôt est **Public**. C'est obligatoire pour GitHub Pages sur un compte gratuit,
+   et sans risque, car le dépôt ne contient **aucune donnée**.
 2. **Settings** › **Pages** :
    - *Source* : **Deploy from a branch** ;
-   - *Branch* : **main**, dossier **/docs** ;
+   - *Branch* : **main**, dossier **/docs** (pas « root ») ;
    - **Save**.
-3. Après une ou deux minutes, le site est accessible à l'adresse
-   **https://tsmalbeen.github.io/Compta/**.
-   Si vous l'ouvrez maintenant, un message indique que l'application n'est pas encore reliée à
-   Google : c'est normal. Vous pouvez déjà l'essayer avec
-   https://tsmalbeen.github.io/Compta/?demo.
-
-Dans la suite du guide, `votre-pseudo` correspond à **tsmalbeen**.
+3. Après une ou deux minutes, le site s'ouvre à l'adresse **https://tsmalbeen.github.io/Compta/**.
+   Pour l'essayer sans base de données : https://tsmalbeen.github.io/Compta/?demo
 
 ---
 
-## Étape 2 : autoriser le site à utiliser Google Drive
+## Étape 2 : préparer la base Supabase
 
-Faites-le avec le compte Google du trésorier, ou celui de l'association.
+Le projet Supabase est déjà créé (adresse `https://humscwckogjrzfncmgbq.supabase.co`).
+Le **mot de passe de la base** choisi à la création ne sert pas à l'application : vous n'en aurez
+pas besoin.
 
-1. Ouvrez https://console.cloud.google.com et acceptez les conditions si c'est demandé.
-2. **Créez un projet** : en haut à gauche, le sélecteur de projet › **Nouveau projet** ›
-   nom `Ma Compta` › **Créer**. Vérifiez ensuite qu'il est bien sélectionné en haut.
-3. **Activez les deux services** : menu ☰ › **API et services** › **Bibliothèque**.
-   Cherchez puis cliquez sur **Activer** pour :
-   - **Google Drive API**
-   - **Google Picker API**
-4. **Écran de connexion** : menu ☰ › **API et services** › **Écran de consentement OAuth**,
-   ou « Google Auth Platform », puis **Commencer** :
-   - *Nom de l'application* : `Ma Compta`, *e-mail d'assistance* : le vôtre ;
-   - *Cible* (audience) : **Externe** ;
-   - *Coordonnées* : votre e-mail, puis acceptez et **Créer**.
-   - Dans **Audience**, cliquez sur **Publier l'application** (« En production »).
-     L'application n'accède qu'aux fichiers qu'on ouvre avec elle : Google ne demande pas de
-     vérification pour ce type d'accès.
-     *Si Google refuse la publication* : laissez « En test » et ajoutez dans **Utilisateurs
-     test** l'adresse Gmail de chaque personne qui utilisera l'application.
-5. **Identifiant de connexion** : **Clients** (ou *Identifiants* › **Créer des identifiants** ›
-   **ID client OAuth**) :
-   - *Type d'application* : **Application Web** ;
-   - *Origines JavaScript autorisées* › **Ajouter un URI** : `https://votre-pseudo.github.io`
-     (sans `/compta` à la fin) ;
-   - **Créer**, puis copiez l'**ID client**, qui se termine par `.apps.googleusercontent.com`.
-6. **Clé pour le sélecteur de fichiers** : **API et services** › **Identifiants** ›
-   **Créer des identifiants** › **Clé API**, puis **Modifier la clé** :
-   - *Restrictions relatives aux applications* : **Sites Web** ›
-     ajoutez `https://votre-pseudo.github.io/*` ;
-   - *Restrictions relatives aux API* : **Restreindre la clé** › cochez **Google Picker API** ;
-   - **Enregistrer**, puis copiez la clé, qui commence par `AIza`.
-7. **Numéro du projet** : menu ☰ › **IAM et administration** › **Paramètres**, puis copiez le
-   **Numéro du projet** (uniquement des chiffres).
+### 2a. Copier la clé publique
+1. Dans Supabase, cliquez sur le bouton vert **Connect** en haut de la page (ou menu de gauche
+   ⚙️ **Project Settings** › **API Keys**).
+2. Copiez la **Publishable key**, qui commence par `sb_publishable_`. Si vous ne voyez que des
+   « Legacy API keys », prenez la clé **anon public**, qui commence par `eyJ`.
+   **Ne prenez jamais** la clé *secret* ni *service_role* : celles-là ne doivent jamais être publiées.
+3. Mettez-la dans le fichier **docs/config.js**, à la place de `A_REMPLIR` (en gardant les
+   guillemets). Sur GitHub : ouvrez `docs/config.js`, cliquez sur le crayon ✏️, modifiez, puis
+   **Commit changes**. Vous pouvez aussi me la donner et je m'en occupe.
+
+### 2b. Créer votre compte (trésorier)
+1. Menu de gauche › **Authentication** › **Users** › **Add user** › **Create new user**.
+2. Votre email et un mot de passe, cochez **Auto Confirm User**, puis **Create user**.
+
+### 2c. Créer les tables
+1. Menu de gauche › **SQL Editor** › **New query**.
+2. Copiez tout le contenu du fichier [supabase/installation.sql](supabase/installation.sql) et
+   collez-le dans l'éditeur.
+3. **Tout en bas**, remplacez `VOTRE_EMAIL@exemple.fr` par l'email utilisé en 2b.
+4. Cliquez sur **Run**. Le message « Success. No rows returned » indique que tout s'est bien passé.
+
+### 2d. Réglages de connexion
+1. **Authentication** › **URL Configuration** › *Site URL* : `https://tsmalbeen.github.io/Compta/`,
+   puis **Save**. C'est là que mènent les liens des emails (invitation, mot de passe oublié).
+2. **Authentication** › **Sign In / Providers** (ou *Settings*) : désactivez
+   **Allow new users to sign up**, puis **Save**. Ainsi, seules les personnes que vous ajoutez
+   peuvent avoir un compte.
 
 ---
 
-## Étape 3 : renseigner ces trois valeurs dans le site
+## Étape 3 : première utilisation (trésorier)
 
-1. Sur GitHub, dans le dépôt `Compta`, ouvrez le dossier **docs**, cliquez sur le fichier
-   **config.js**, puis sur le crayon ✏️. Vous pouvez aussi me donner les trois valeurs : je
-   les mettrai dans le fichier et l'enverrai sur GitHub.
-2. Remplacez les trois `A_REMPLIR` par l'**ID client**, la **clé API** et le **numéro du projet**,
-   en gardant les guillemets :
-   ```js
-   clientId: '123456789-abc.apps.googleusercontent.com',
-   apiKey: 'AIzaSy...',
-   appId: '123456789012',
-   ```
-3. Cliquez sur **Commit changes**, puis attendez une minute.
-
-Ces valeurs ne sont pas des mots de passe : elles identifient l'application et ne donnent accès
-à aucune donnée. Elles peuvent donc être publiques.
-
----
-
-## Étape 4 : première utilisation (trésorier)
-
-1. Ouvrez `https://votre-pseudo.github.io/compta/` › **Se connecter avec Google**.
-   Autorisez les fenêtres pop-up si le navigateur les bloque.
-2. Cliquez sur **Créer un nouveau fichier (trésorier)**. Le fichier « Ma Compta - données.json »
-   est créé dans votre Google Drive.
-3. **Pour reprendre les données de la version PC** :
-   - dans la version PC (`http://localhost:8080`), menu ⋯ ›
-     **Exporter pour la version en ligne (Google Drive)** ;
+1. Ouvrez https://tsmalbeen.github.io/Compta/ et connectez-vous avec l'email et le mot de passe
+   de l'étape 2b.
+2. **Pour reprendre les données de la version PC** :
+   - dans la version PC (`http://localhost:8080`), menu ⋯ › **Exporter pour la version en ligne** ;
    - dans la version en ligne, menu ⋯ › **Restaurer / importer des données…**, puis choisissez
      le fichier téléchargé.
 
@@ -108,35 +79,36 @@ Ces valeurs ne sont pas des mots de passe : elles identifient l'application et n
 
 ---
 
-## Étape 5 : donner accès au président ou aux membres du bureau
+## Étape 4 : donner accès au président ou aux membres du bureau
 
-1. Dans **Google Drive**, faites un clic droit sur **« Ma Compta - données.json »** ›
-   **Partager**.
-2. Ajoutez l'adresse Gmail de la personne, avec le rôle :
-   - **Lecteur** : consultation seulement. L'application se met d'elle-même en lecture seule ;
-   - **Éditeur** : peut aussi saisir. À réserver au trésorier ou à son suppléant.
-3. Envoyez-lui l'adresse du site. À sa première visite, elle se connecte avec Google, clique sur
-   **Ouvrir le fichier de l'association** et choisit le fichier dans la liste (onglet des
-   fichiers partagés avec elle). Ensuite, l'application s'en souvient.
+1. Supabase › **Authentication** › **Users** › **Add user** › **Send invitation**, avec son email.
+   Elle reçoit un email : le lien ouvre le site, où elle choisit son mot de passe.
+2. Supabase › **SQL Editor** › **New query**, puis **Run** :
+   ```sql
+   insert into public.membres (email, role) values ('son-email@exemple.fr', 'lecteur');
+   ```
+   Mettez `'editeur'` à la place de `'lecteur'` pour quelqu'un qui doit aussi saisir
+   (suppléant du trésorier).
 
-Pour retirer un accès, il suffit de modifier le partage dans Google Drive.
+Pour retirer un accès : `delete from public.membres where email = 'son-email@exemple.fr';`
 
 ---
 
 ## Bon à savoir
 
-- **Sauvegardes** : Google Drive garde les versions précédentes du fichier (clic droit ›
-  *Informations sur le fichier* › *Gérer les versions*). Faites aussi de temps en temps
-  menu ⋯ › **Télécharger une sauvegarde**.
-- **Session expirée** : la connexion Google dure environ une heure. Ensuite, un bandeau
-  « Se reconnecter » apparaît. Cliquez dessus : rien de ce qui est affiché n'est perdu.
-- **Deux saisies en même temps** : si le fichier a été modifié ailleurs entre-temps,
-  l'application ne l'écrase pas. Elle recharge les données et demande de refaire la dernière
-  saisie.
-- **Essayer sans Google** : ajoutez `?demo` à la fin de l'adresse
-  (`…/compta/?demo`). Les données restent alors dans ce navigateur seulement.
-- **Mettre à jour le site** : il suffit d'envoyer les modifications sur le dépôt GitHub
-  (`git push`). Le site se met à jour en une ou deux minutes. Les données ne sont pas
-  touchées, puisqu'elles sont sur le Drive.
+- **Mise en pause** : avec l'offre gratuite, Supabase met la base en pause après une semaine
+  sans activité. Un petit robot GitHub (onglet **Actions** du dépôt, « Réveil de la base Supabase »)
+  l'interroge tous les 3 jours pour l'éviter. Si la base est quand même en pause, Supabase
+  prévient par email : ouvrez le projet sur supabase.com et cliquez sur **Restore project**.
+  Les données ne sont pas perdues.
+- **Sauvegardes** : l'offre gratuite de Supabase ne garde pas d'historique. Faites régulièrement
+  menu ⋯ › **Télécharger une sauvegarde** (par exemple après chaque saisie importante, et à chaque
+  clôture d'exercice).
+- **Mot de passe oublié** : lien sous le bouton « Se connecter ». Pour changer de mot de passe :
+  menu ⋯ › **Changer mon mot de passe**.
+- **Deux saisies en même temps** : si les données ont été modifiées ailleurs entre-temps,
+  l'application n'écrase rien. Elle recharge les données et demande de refaire la dernière saisie.
+- **Mettre à jour le site** : il suffit d'envoyer les modifications sur le dépôt GitHub. Le site
+  se met à jour en une ou deux minutes, sans toucher aux données.
 - **La version PC** (`demarrer.bat`) continue de fonctionner de son côté, mais les deux versions
   ne sont pas synchronisées. Une fois passé en ligne, n'utilisez plus que la version en ligne.

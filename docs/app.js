@@ -24,7 +24,7 @@ const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
-// Toutes les données passent par Store (fichier sur Google Drive), qui reproduit l'ancien serveur.
+// Toutes les données passent par Store (base en ligne Supabase), qui reproduit l'ancien serveur.
 async function api(path, opts = {}) {
   try {
     return await Store.api(path, opts);
@@ -46,46 +46,66 @@ function toast(msg) {
 // ---------- état ----------
 const state = { year: new Date().getFullYear(), years: [], report: 0, ops: [], categories: [] };
 
-// ---------- connexion Google et choix du fichier ----------
-// step : 'config' (identifiants Google manquants) | 'login' | 'file' (choisir le fichier) | 'ready'
-function showStep(step) {
+// ---------- connexion ----------
+// step : 'config' (base pas encore reliée) | 'login' | 'password' (choisir un mot de passe) | 'ready'
+function showStep(step, message = '') {
   if (step === 'ready') return startApp();
   $('#app').classList.add('hidden');
   $('#auth').classList.remove('hidden');
-  $('#authError').textContent = '';
-  const btn = (label, cls, fn) => {
-    const b = document.createElement('button');
-    b.className = 'btn ' + cls;
-    b.textContent = label;
-    b.addEventListener('click', () => run(fn));
-    return b;
-  };
-  // une action = un clic (Google exige un clic pour ouvrir ses fenêtres)
-  const run = async (fn) => {
-    $('#authError').textContent = '';
-    try { showStep(await fn()); } catch (e) { $('#authError').textContent = e.message; }
-  };
+  $('#authError').textContent = message;
   const box = $('#authButtons');
   box.innerHTML = '';
+  const run = async (fn) => {
+    $('#authError').textContent = '';
+    box.querySelectorAll('button').forEach((x) => { x.disabled = true; });
+    try {
+      const next = await fn();
+      if (next) showStep(next);
+    } catch (e) {
+      $('#authError').textContent = e.message;
+    } finally {
+      box.querySelectorAll('button').forEach((x) => { x.disabled = false; });
+    }
+  };
   if (step === 'config') {
-    $('#authText').innerHTML = `<p>L'application n'est pas encore reliée à Google : il faut compléter le fichier
-      <b>config.js</b> (voir le guide GUIDE-EN-LIGNE.md, étape 2).</p>
+    $('#authText').innerHTML = `<p>L'application n'est pas encore reliée à sa base de données : il faut compléter le fichier
+      <b>config.js</b> (voir le guide GUIDE-EN-LIGNE.md).</p>
       <p>Pour essayer en attendant, ouvrez le <a href="?demo">mode démo</a> (données gardées dans ce navigateur).</p>`;
   } else if (step === 'login') {
-    $('#authText').innerHTML = '<p>Connectez-vous avec votre compte Google pour accéder aux comptes de l\'association.</p>';
-    box.append(btn('Se connecter avec Google', 'primary', () => Store.login()));
-  } else if (step === 'file') {
-    $('#authText').innerHTML = `<p>Choisissez le fichier de données de l'association sur Google Drive.</p>
-      <ol><li><b>Trésorier, première utilisation :</b> « Créer un nouveau fichier ».</li>
-      <li><b>Sinon :</b> « Ouvrir le fichier de l'association », qu'il soit dans votre Drive ou partagé avec vous.</li></ol>`;
-    box.append(
-      btn('Ouvrir le fichier de l\'association', 'primary', () => Store.pickFile()),
-      btn('Créer un nouveau fichier (trésorier)', '', async () => {
-        if (!confirm('Créer un nouveau fichier de données vide dans votre Google Drive ?\n\n'
-          + 'À faire une seule fois, par le trésorier. Si le fichier de l\'association existe déjà, utilisez plutôt « Ouvrir ».')) return 'file';
-        return Store.createFile();
-      }),
-    );
+    $('#authText').innerHTML = '<p>Connectez-vous pour accéder aux comptes de l\'association.</p>';
+    box.innerHTML = `<form id="loginForm" class="auth-form">
+        <label>Email <input type="email" name="email" autocomplete="username" required></label>
+        <label>Mot de passe <input type="password" name="password" autocomplete="current-password" required></label>
+        <button class="btn primary" type="submit">Se connecter</button>
+        <button class="btn link" type="button" id="forgotBtn">Mot de passe oublié ?</button>
+      </form>`;
+    const f = $('#loginForm');
+    f.email.value = localStorage.getItem('compta-last-email') || '';
+    (f.email.value ? f.password : f.email).focus();
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      localStorage.setItem('compta-last-email', f.email.value.trim());
+      run(() => Store.login(f.email.value, f.password.value));
+    });
+    $('#forgotBtn').addEventListener('click', () => run(async () => {
+      await Store.forgotPassword(f.email.value);
+      $('#authText').innerHTML = `<p>Un email vient d'être envoyé à <b>${esc(f.email.value.trim())}</b> (s'il correspond à un compte).
+        Ouvrez le lien qu'il contient pour choisir un nouveau mot de passe.</p>`;
+    }));
+  } else if (step === 'password') {
+    $('#authText').innerHTML = '<p>Choisissez votre mot de passe (8 caractères minimum).</p>';
+    box.innerHTML = `<form id="pwForm" class="auth-form">
+        <label>Nouveau mot de passe <input type="password" name="p1" autocomplete="new-password" minlength="8" required></label>
+        <label>Confirmer <input type="password" name="p2" autocomplete="new-password" minlength="8" required></label>
+        <button class="btn primary" type="submit">Enregistrer et continuer</button>
+      </form>`;
+    const f = $('#pwForm');
+    f.p1.focus();
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (f.p1.value !== f.p2.value) { $('#authError').textContent = 'Les deux mots de passe sont différents.'; return; }
+      run(() => Store.setPassword(f.p1.value));
+    });
   }
 }
 
@@ -96,7 +116,7 @@ async function startApp() {
   document.body.classList.toggle('readonly', Store.readOnly);
   $('#readonlyBanner').classList.toggle('hidden', !Store.readOnly);
   $('#demoBanner').classList.toggle('hidden', !Store.demo);
-  $('#fileInfo').textContent = `Fichier : ${Store.fileName}${Store.readOnly ? ' (lecture seule)' : ''}`;
+  $('#fileInfo').textContent = `Connecté : ${Store.userName}${Store.readOnly ? ' (lecture seule)' : ''}`;
   await loadYears();
   await loadYear(state.year);
 }
@@ -104,13 +124,9 @@ async function startApp() {
 // le fichier a été rechargé (modifié depuis un autre appareil) : on réaffiche
 window.addEventListener('compta:reloaded', () => { loadYears().then(() => loadYear(state.year)); });
 
-$('#reconnectBtn').addEventListener('click', async () => {
-  try {
-    await Store.reconnect();
-    $('#sessionBanner').classList.add('hidden');
-    toast('Reconnecté');
-    await loadYear(state.year);
-  } catch (e) { toast(e.message); }
+$('#reconnectBtn').addEventListener('click', () => {
+  Store.signOut();
+  location.reload();
 });
 
 async function loadYears() {
@@ -536,11 +552,10 @@ $('#logout').addEventListener('click', (e) => {
   Store.signOut();
   location.href = location.pathname; // retire aussi ?demo
 });
-$('#changeFile').addEventListener('click', (e) => {
+$('#changePassword').addEventListener('click', (e) => {
   e.preventDefault();
-  if (Store.demo) { alert('En mode démo, il n\'y a pas de fichier Google Drive.'); return; }
-  Store.forgetFile();
-  showStep('file');
+  if (Store.demo) { alert('En mode démo, il n\'y a pas de compte.'); return; }
+  showStep('password');
 });
 // ---------- solde de départ ----------
 function openOpening() {
@@ -563,7 +578,7 @@ $('#restoreFile').addEventListener('change', async (e) => {
     + 'Toutes les données actuelles seront remplacées par celles de ce fichier '
     + '(sauvegarde, ou export de la version installée sur le PC).\n\n'
     + 'Pensez à « Télécharger une sauvegarde » avant si vous voulez pouvoir revenir en arrière '
-    + '(Google Drive garde aussi les versions précédentes du fichier).');
+    + '(Supabase ne garde pas d\'historique avec l\'offre gratuite).');
   if (!ok) return;
   try {
     const r = await Store.restore(await file.text());
@@ -615,7 +630,8 @@ document.addEventListener('keydown', (e) => {
   try {
     showStep(await Store.init());
   } catch (e) {
-    showStep(e.code === 'AUTH' ? 'login' : 'file');
-    $('#authError').textContent = e.message;
+    // compte sans accès, lien expiré, base injoignable… : retour à l'écran de connexion avec le message
+    if (e.code !== 'LINK' && e.code !== 'AUTH') Store.signOut();
+    showStep('login', e.message);
   }
 })();

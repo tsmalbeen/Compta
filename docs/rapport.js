@@ -18,7 +18,7 @@ function effect(o, compte) {
   return o.type === 'recette' ? o.montant : -o.montant;
 }
 
-// données lues via Store (fichier Google Drive) ; sans connexion valide, retour à l'accueil
+// données lues via Store (base en ligne) ; sans connexion valide, retour à l'accueil
 async function api(path, opts = {}) {
   try {
     return await Store.api(path, opts);

@@ -216,3 +216,10 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
   .top-actions #addBtn { flex: 1; }
   .filters input { width: 100%; }
 }
+
+/* ---- formulaire de connexion ---- */
+.auth-form { display: flex; flex-direction: column; gap: 10px; }
+.auth-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-2); }
+.auth-form input { font: inherit; font-size: 15px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface, var(--bg)); color: inherit; }
+.btn.link { background: none; border: none; color: var(--text-2); text-decoration: underline; padding: 4px; }
+#authError:empty { display: none; }

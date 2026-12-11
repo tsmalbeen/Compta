@@ -1,26 +1,24 @@
 'use strict';
 // =====================================================================================
 // Couche de données de la version en ligne.
-// Les données sont un fichier JSON sur le Google Drive du trésorier (ou dans le navigateur
-// en mode démo). Ce fichier remplace le serveur de la version « PC » : il reproduit ses
-// règles (validation, soldes, clôture, chèques…) et expose la même fonction api(chemin).
+// Les données sont un document JSON rangé dans une petite base Supabase (une seule ligne
+// de la table « compta »), ou dans le navigateur en mode démo. Ce fichier remplace le
+// serveur de la version « PC » : il reproduit ses règles (validation, soldes, clôture,
+// chèques…) et expose la même fonction api(chemin).
 // =====================================================================================
 const Store = (() => {
   const CFG = window.COMPTA_CONFIG || {};
-  const SCOPE = 'https://www.googleapis.com/auth/drive.file'; // accès aux seuls fichiers ouverts avec l'appli
-  const DRIVE = 'https://www.googleapis.com/drive/v3/files';
-  const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
-  const META_FIELDS = 'id,name,version,modifiedTime,trashed,capabilities(canEdit)';
-  const FILE_NAME = 'Ma Compta - données.json';
+  const URL_BASE = String(CFG.supabaseUrl || '').replace(/\/+$/, '');
+  const KEY = CFG.supabaseKey || '';
   const COMPTES = ['banque', 'caisse'];
 
   // mode démo : ?demo dans l'adresse (mémorisé pour l'onglet)
   if (new URLSearchParams(location.search).has('demo')) sessionStorage.setItem('compta-demo', '1');
   const DEMO = sessionStorage.getItem('compta-demo') === '1';
-  const configured = CFG.clientId && !CFG.clientId.startsWith('A_REMPLIR');
+  const configured = /^https:\/\//.test(URL_BASE) && KEY && !KEY.startsWith('A_REMPLIR');
 
-  let data = null;   // contenu du fichier
-  let file = null;   // { id, name, version, canEdit }
+  let data = null;   // contenu des données
+  let file = null;   // { name, version, canEdit }
 
   // ---------- utilitaires ----------
   const todayIso = () => {
@@ -39,7 +37,7 @@ const Store = (() => {
     };
   }
 
-  // Vérifie et complète un contenu de fichier (fichier Drive, sauvegarde ou export de la version PC)
+  // Vérifie et complète des données (base en ligne, sauvegarde ou export de la version PC)
   function normalize(d) {
     if (!d || d.app !== 'ma-compta' || !Array.isArray(d.operations)) {
       throw err("Ce fichier n'est pas un fichier de données Ma Compta.");
@@ -67,196 +65,206 @@ const Store = (() => {
     return out;
   }
 
-  // ---------- Google : chargement des scripts et connexion ----------
-  const scripts = {};
-  function loadScript(src) {
-    scripts[src] ||= new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = src; s.async = true; s.onload = resolve;
-      s.onerror = () => reject(err('Impossible de joindre Google. Vérifiez la connexion internet.'));
-      document.head.appendChild(s);
-    });
-    return scripts[src];
+  // ---------- Supabase : connexion (email + mot de passe) ----------
+  // La session est gardée dans ce navigateur (jeton renouvelé automatiquement) jusqu'à « Se déconnecter ».
+  const SESSION_KEY = 'compta-session';
+  const getSession = () => JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+  function setSession(r) {
+    const s = {
+      access_token: r.access_token, refresh_token: r.refresh_token,
+      exp: Date.now() + ((Number(r.expires_in) || 3600) - 60) * 1000,
+      email: (r.user && r.user.email) || (getSession() || {}).email || '',
+    };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+    return s;
   }
+  const clearSession = () => localStorage.removeItem(SESSION_KEY);
 
-  // le jeton est gardé pour l'onglet (passage vers la page du compte rendu), jamais au-delà
-  function getToken() {
-    const t = JSON.parse(sessionStorage.getItem('compta-token') || 'null');
-    return t && t.exp > Date.now() ? t.value : null;
-  }
-  function setToken(value, expiresIn) {
-    sessionStorage.setItem('compta-token', JSON.stringify({ value, exp: Date.now() + (expiresIn - 60) * 1000 }));
-  }
-
-  async function requestToken() {
-    await loadScript('https://accounts.google.com/gsi/client');
-    return new Promise((resolve, reject) => {
-      const client = google.accounts.oauth2.initTokenClient({
-        client_id: CFG.clientId,
-        scope: SCOPE,
-        callback: (r) => {
-          if (r.error) return reject(err('Connexion Google refusée : ' + r.error));
-          setToken(r.access_token, Number(r.expires_in) || 3600);
-          resolve();
-        },
-        error_callback: (e) => reject(err(e.type === 'popup_closed'
-          ? 'Fenêtre de connexion fermée.'
-          : 'Connexion Google impossible (' + (e.message || e.type) + '). Autorisez les fenêtres pop-up pour ce site.')),
-      });
-      client.requestAccessToken({ prompt: '' });
-    });
-  }
-
-  async function gfetch(url, opts = {}) {
-    const token = getToken();
-    if (!token) throw err('Votre session Google a expiré.', 'AUTH');
-    const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: `Bearer ${token}` } });
-    if (res.status === 401) {
-      sessionStorage.removeItem('compta-token');
-      throw err('Votre session Google a expiré.', 'AUTH');
+  async function netFetch(url, opts) {
+    try { return await fetch(url, opts); } catch {
+      throw err('Impossible de joindre la base de données. Vérifiez la connexion internet.');
     }
-    if (!res.ok) {
-      let msg = res.statusText;
-      try { msg = (await res.json()).error.message; } catch { /* réponse non JSON */ }
-      throw Object.assign(err('Google Drive : ' + msg), { status: res.status });
-    }
-    return res;
+  }
+  async function errorText(res) {
+    try {
+      const j = await res.json();
+      return j.msg || j.message || j.error_description || j.error || res.statusText;
+    } catch { return res.statusText; }
   }
 
-  // ---------- fichier : Drive ou démo ----------
+  // appels au service de connexion de Supabase
+  async function auth(path, body, accessToken) {
+    const headers = { apikey: KEY, 'Content-Type': 'application/json' };
+    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+    const res = await netFetch(`${URL_BASE}/auth/v1/${path}`, {
+      method: path === 'user' ? 'PUT' : 'POST', headers, body: JSON.stringify(body || {}),
+    });
+    if (!res.ok) throw Object.assign(err(await errorText(res)), { status: res.status });
+    return res.status === 204 ? null : res.json().catch(() => null);
+  }
+
+  let refreshing = null;
+  function refresh() {
+    const s = getSession();
+    if (!s || !s.refresh_token) return Promise.reject(err('Votre session a expiré.', 'AUTH'));
+    refreshing ||= auth('token?grant_type=refresh_token', { refresh_token: s.refresh_token })
+      .then(setSession)
+      .catch((e) => {
+        if (!e.status) throw e; // réseau coupé : on garde la session
+        clearSession();
+        throw err('Votre session a expiré.', 'AUTH');
+      })
+      .finally(() => { refreshing = null; });
+    return refreshing;
+  }
+  async function accessToken() {
+    const s = getSession();
+    if (!s) throw err('Votre session a expiré.', 'AUTH');
+    return s.exp > Date.now() ? s.access_token : (await refresh()).access_token;
+  }
+
+  // appels à la base (API REST de Supabase), avec un nouvel essai si le jeton vient d'expirer
+  async function db(path, opts = {}, retry = true) {
+    const res = await netFetch(`${URL_BASE}/rest/v1/${path}`, {
+      method: opts.method || 'GET',
+      headers: {
+        apikey: KEY, Authorization: `Bearer ${await accessToken()}`,
+        'Content-Type': 'application/json', Prefer: 'return=representation',
+      },
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    });
+    if (res.status === 401 && retry) { await refresh(); return db(path, opts, false); }
+    if (res.status === 401) { clearSession(); throw err('Votre session a expiré.', 'AUTH'); }
+    if (!res.ok) throw Object.assign(err('Base de données : ' + await errorText(res)), { status: res.status });
+    return res.json();
+  }
+
+  // ---------- données : base Supabase ou démo ----------
+  // write() renvoie la nouvelle version, ou null si les données ont changé entre-temps
   const backend = DEMO ? {
-    async meta() {
-      return { id: 'demo', name: 'Démo (dans ce navigateur)', version: localStorage.getItem('compta-demo-version') || '0', canEdit: true };
-    },
+    async open() { return { ...(await this.read()), name: 'Démo (dans ce navigateur)', canEdit: true }; },
     async read() {
       const raw = localStorage.getItem('compta-demo-data');
-      return raw ? JSON.parse(raw) : emptyData();
+      return { version: localStorage.getItem('compta-demo-version') || '0', content: raw ? JSON.parse(raw) : emptyData() };
     },
-    async write(content) {
+    async write(content, version) {
+      if ((localStorage.getItem('compta-demo-version') || '0') !== version) return null;
       localStorage.setItem('compta-demo-data', JSON.stringify(content));
-      const v = String(Number(localStorage.getItem('compta-demo-version') || '0') + 1);
+      const v = String(Number(version) + 1);
       localStorage.setItem('compta-demo-version', v);
       return v;
     },
   } : {
-    async meta(id = file.id) {
-      const m = await (await gfetch(`${DRIVE}/${id}?fields=${META_FIELDS}&supportsAllDrives=true`)).json();
-      if (m.trashed) throw err('Le fichier de données est dans la corbeille du Drive.', 'NOFILE');
-      return { id: m.id, name: m.name, version: m.version, canEdit: !!(m.capabilities && m.capabilities.canEdit) };
+    async open() {
+      const roles = await db('membres?select=role');
+      if (!roles.length) {
+        throw err(`Le compte ${getSession().email} n'a pas encore accès aux comptes de l'association. `
+          + 'Le trésorier doit l\'ajouter dans la table « membres » de Supabase.', 'NOACCESS');
+      }
+      return { ...(await this.read()), name: getSession().email, canEdit: roles[0].role === 'editeur' };
     },
-    async read(id = file.id) {
-      return (await gfetch(`${DRIVE}/${id}?alt=media&supportsAllDrives=true`)).json();
+    async read() {
+      const rows = await db('compta?id=eq.1&select=data,version');
+      if (!rows.length) {
+        throw err('La base ne contient pas encore de données : lancez le script d\'installation '
+          + '(GUIDE-EN-LIGNE.md, étape 2).', 'NOACCESS');
+      }
+      return { version: String(rows[0].version), content: rows[0].data };
     },
-    async write(content) {
-      const res = await gfetch(`${UPLOAD}/${file.id}?uploadType=media&fields=version&supportsAllDrives=true`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(content, null, 1),
+    async write(content, version) {
+      const rows = await db(`compta?id=eq.1&version=eq.${Number(version)}`, {
+        method: 'PATCH',
+        body: { data: content, version: Number(version) + 1, updated_at: new Date().toISOString(), updated_by: getSession().email },
       });
-      return (await res.json()).version;
-    },
-    async create(content) {
-      const boundary = 'compta' + Math.random().toString(36).slice(2);
-      const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`
-        + JSON.stringify({ name: FILE_NAME, mimeType: 'application/json' })
-        + `\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n`
-        + JSON.stringify(content, null, 1) + `\r\n--${boundary}--`;
-      const res = await gfetch(`${UPLOAD}?uploadType=multipart&fields=${META_FIELDS}`, {
-        method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body,
-      });
-      return res.json();
+      return rows.length ? String(rows[0].version) : null;
     },
   };
 
-  async function openFile(id) {
-    const m = await backend.meta(id);
-    const content = normalize(await backend.read(id));
-    file = m;
-    data = content;
-    if (!DEMO) localStorage.setItem('compta-file', id);
+  async function open() {
+    const r = await backend.open();
+    data = normalize(r.content);
+    file = { name: r.name, version: r.version, canEdit: r.canEdit };
   }
 
-  // Enregistrement avec protection contre l'écrasement : si le fichier a changé depuis qu'on l'a
-  // lu (autre appareil), on recharge au lieu d'écrire.
+  // Enregistrement avec protection contre l'écrasement : l'écriture n'a lieu que si les données
+  // n'ont pas changé depuis qu'on les a lues (autre appareil) ; sinon on recharge et on prévient.
   let queue = Promise.resolve();
   function persist(draft) {
     const run = async () => {
-      if (!file.canEdit) throw err('Vous avez accès à ce fichier en lecture seule.');
-      const m = await backend.meta();
-      if (m.version !== file.version) {
-        data = normalize(await backend.read());
-        file = m;
-        window.dispatchEvent(new Event('compta:reloaded'));
-        throw err('Le fichier a été modifié depuis un autre appareil. Les données viennent d\'être rechargées : '
-          + 'vérifiez puis refaites votre modification.', 'CONFLICT');
-      }
-      file.version = await backend.write(draft);
-      data = draft;
+      if (!file.canEdit) throw err('Vous avez accès aux comptes en lecture seule.');
+      const v = await backend.write(draft, file.version);
+      if (v !== null) { file.version = v; data = draft; return; }
+      const r = await backend.read();
+      data = normalize(r.content);
+      file.version = r.version;
+      window.dispatchEvent(new Event('compta:reloaded'));
+      throw err('Les données ont été modifiées depuis un autre appareil. Elles viennent d\'être rechargées : '
+        + 'vérifiez puis refaites votre modification.', 'CONFLICT');
     };
     const p = queue.then(run, run);
     queue = p.catch(() => {});
     return p;
   }
 
-  // ---------- démarrage, connexion, choix du fichier ----------
-  // renvoie l'étape à afficher : 'config' | 'login' | 'file' | 'ready'
-  async function init() {
-    if (DEMO) { await openFile('demo'); return 'ready'; }
-    if (!configured) return 'config';
-    if (!getToken()) return 'login';
-    return afterLogin();
-  }
-  async function afterLogin() {
-    const id = localStorage.getItem('compta-file');
-    if (!id) return 'file';
-    try {
-      await openFile(id);
-      return 'ready';
-    } catch (e) {
-      if (e.code === 'AUTH') throw e;
-      localStorage.removeItem('compta-file'); // fichier supprimé ou plus partagé : on en choisit un autre
-      return 'file';
+  // ---------- démarrage et connexion ----------
+  // Lien reçu par email (invitation ou mot de passe oublié) : il ouvre le site avec un jeton
+  // dans l'adresse ; on garde la session et on fait choisir un mot de passe.
+  let mustSetPassword = false;
+  function readLinkFromEmail() {
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (!h.get('access_token') && !h.get('error_description')) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    if (h.get('error_description')) {
+      throw err('Ce lien est invalide ou a expiré (' + h.get('error_description').replace(/\+/g, ' ')
+        + '). Demandez un nouveau lien.', 'LINK');
     }
+    let email = '';
+    try {
+      const payload = h.get('access_token').split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      email = JSON.parse(decodeURIComponent(escape(atob(payload)))).email || '';
+    } catch { /* jeton illisible : l'email sera vide */ }
+    setSession({ access_token: h.get('access_token'), refresh_token: h.get('refresh_token'), expires_in: h.get('expires_in'), user: { email } });
+    mustSetPassword = ['invite', 'recovery', 'signup', 'magiclink'].includes(h.get('type'));
   }
-  async function login() {
-    await requestToken();
-    return afterLogin();
-  }
-  async function reconnect() {
-    await requestToken();
-  }
-  async function createFile() {
-    const m = await backend.create(emptyData());
-    await openFile(m.id);
+
+  // renvoie l'étape à afficher : 'config' | 'login' | 'password' | 'ready'
+  async function init() {
+    if (DEMO) { await open(); return 'ready'; }
+    if (!configured) return 'config';
+    readLinkFromEmail();
+    if (!getSession()) return 'login';
+    if (mustSetPassword) return 'password';
+    await open();
     return 'ready';
   }
-  // sélecteur de fichiers Google (fichiers à moi et partagés avec moi)
-  async function pickFile() {
-    await loadScript('https://apis.google.com/js/api.js');
-    await new Promise((resolve) => gapi.load('picker', resolve));
-    const id = await new Promise((resolve) => {
-      const mine = new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes('application/json').setOwnedByMe(true);
-      const shared = new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes('application/json').setOwnedByMe(false);
-      new google.picker.PickerBuilder()
-        .addView(mine).addView(shared)
-        .setOAuthToken(getToken()).setDeveloperKey(CFG.apiKey).setAppId(CFG.appId)
-        .setLocale('fr').setTitle('Choisir le fichier « Ma Compta - données »')
-        .setCallback((r) => {
-          if (r.action === google.picker.Action.PICKED) resolve(r.docs[0].id);
-          if (r.action === google.picker.Action.CANCEL) resolve(null);
-        })
-        .build().setVisible(true);
-    });
-    if (!id) return 'file';
-    await openFile(id);
+  async function login(email, password) {
+    if (!email || !password) throw err('Indiquez votre email et votre mot de passe.');
+    try {
+      setSession(await auth('token?grant_type=password', { email: email.trim(), password }));
+    } catch (e) {
+      if (e.status === 400) throw err('Email ou mot de passe incorrect.');
+      throw e;
+    }
+    await open();
     return 'ready';
+  }
+  async function setPassword(password) {
+    if (String(password || '').length < 8) throw err('Le mot de passe doit faire au moins 8 caractères.');
+    await auth('user', { password }, await accessToken());
+    mustSetPassword = false;
+    if (!file) await open();
+    return 'ready';
+  }
+  async function forgotPassword(email) {
+    if (!/\S+@\S+/.test(email || '')) throw err('Indiquez d\'abord votre adresse email.');
+    const back = location.origin + location.pathname;
+    await auth(`recover?redirect_to=${encodeURIComponent(back)}`, { email: email.trim() });
   }
   function signOut() {
-    const t = getToken();
-    sessionStorage.removeItem('compta-token');
+    const s = getSession();
+    clearSession();
     sessionStorage.removeItem('compta-demo');
-    if (t && window.google && google.accounts) google.accounts.oauth2.revoke(t, () => {});
-  }
-  function forgetFile() {
-    localStorage.removeItem('compta-file');
+    if (s && !DEMO && configured) auth('logout', {}, s.access_token).catch(() => {});
   }
 
   // ---------- règles de gestion (identiques à la version PC) ----------
@@ -601,10 +609,10 @@ const Store = (() => {
   }
 
   return {
-    init, login, reconnect, createFile, pickFile, signOut, forgetFile,
+    init, login, setPassword, forgotPassword, signOut,
     api, downloadBackup, restore, downloadExport,
     get demo() { return DEMO; },
     get readOnly() { return !!file && !file.canEdit; },
-    get fileName() { return file ? file.name : ''; },
+    get userName() { return file ? file.name : ''; },
   };
 })();

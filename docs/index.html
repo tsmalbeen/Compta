@@ -9,7 +9,7 @@
 </head>
 <body>
 
-<!-- ===== Connexion Google / choix du fichier de données ===== -->
+<!-- ===== Connexion ===== -->
 <section id="auth" class="auth hidden">
   <div class="card auth-card">
     <h1>Ma Compta</h1>
@@ -42,7 +42,7 @@
           <a href="#" id="backupLink">Télécharger une sauvegarde</a>
           <a href="#" id="restoreLink" class="write-only">Restaurer / importer des données…</a>
           <input type="file" id="restoreFile" accept=".json,application/json" hidden>
-          <a href="#" id="changeFile">Changer de fichier de données</a>
+          <a href="#" id="changePassword">Changer mon mot de passe</a>
           <a href="#" id="logout">Se déconnecter</a>
         </div>
       </div>
@@ -51,13 +51,13 @@
 
   <main>
     <div id="sessionBanner" class="banner warn hidden">
-      <span>⚠️ <b>Votre session Google a expiré.</b> Reconnectez-vous pour continuer. Ce qui est affiché n'est pas perdu.</span>
+      <span>⚠️ <b>Votre session a expiré.</b> Reconnectez-vous pour continuer.</span>
       <span class="spacer"></span><button class="btn small primary" id="reconnectBtn">Se reconnecter</button>
     </div>
     <div id="readonlyBanner" class="banner hidden">👁 <span><b>Consultation seule.</b>
-      Vous avez accès au fichier de l'association en lecture : seul le trésorier peut saisir des opérations.</span></div>
+      Votre compte a accès aux comptes de l'association en lecture : seul le trésorier peut saisir des opérations.</span></div>
     <div id="demoBanner" class="banner hidden">🧪 <span><b>Mode démo.</b> Les données sont enregistrées
-      seulement dans ce navigateur, pas sur Google Drive.</span></div>
+      seulement dans ce navigateur, pas dans la base en ligne.</span></div>
     <div id="lockBanner" class="banner hidden"></div>
     <!-- Indicateurs -->
     <section class="kpis" id="kpis"></section>

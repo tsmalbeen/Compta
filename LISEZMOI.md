@@ -1,6 +1,6 @@
 # Ma Compta
 
-> **Version en ligne** (GitHub Pages + Google Drive, sans PC allumé) : voir
+> **Version en ligne** (GitHub Pages + base Supabase, sans PC allumé) : voir
 > [GUIDE-EN-LIGNE.md](GUIDE-EN-LIGNE.md). Ce fichier-ci décrit la version qui tourne sur le PC.
 
 Petite application web de suivi des recettes et des dépenses. Les données restent sur ce PC,

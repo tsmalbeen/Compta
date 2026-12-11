@@ -1,10 +1,9 @@
-// Identifiants Google de l'application (voir GUIDE-EN-LIGNE.md, étape 2).
-// Ces valeurs ne sont pas secrètes : elles identifient l'application, elles ne donnent accès à aucune donnée.
+// Adresse et clé publique de la base Supabase (voir GUIDE-EN-LIGNE.md).
+// Ces valeurs ne sont pas secrètes : elles identifient la base, mais ne donnent accès à aucune
+// donnée sans email et mot de passe d'un membre.
 window.COMPTA_CONFIG = {
-  // « ID client OAuth » (se termine par .apps.googleusercontent.com)
-  clientId: 'A_REMPLIR',
-  // « Clé API » (commence par AIza)
-  apiKey: 'A_REMPLIR',
-  // « Numéro du projet » Google Cloud (que des chiffres)
-  appId: 'A_REMPLIR',
+  // « Project URL » (Supabase › bouton Connect, ou Project Settings › Data API)
+  supabaseUrl: 'https://humscwckogjrzfncmgbq.supabase.co',
+  // « Publishable key » (commence par sb_publishable_) ou ancienne clé « anon public » (commence par eyJ)
+  supabaseKey: 'A_REMPLIR',
 };
