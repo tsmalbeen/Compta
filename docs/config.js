@@ -5,5 +5,5 @@ window.COMPTA_CONFIG = {
   // « Project URL » (Supabase › bouton Connect, ou Project Settings › Data API)
   supabaseUrl: 'https://humscwckogjrzfncmgbq.supabase.co',
   // « Publishable key » (commence par sb_publishable_) ou ancienne clé « anon public » (commence par eyJ)
-  supabaseKey: 'A_REMPLIR',
+  supabaseKey: 'sb_publishable_ZgsVTL4Lqc5zldKuwLagHw_HXw0vyqR',
 };
