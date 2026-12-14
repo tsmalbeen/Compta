@@ -49,7 +49,7 @@ const Store = (() => {
       libelle: o.libelle || '', categorie: o.categorie || '', moyen: o.moyen || '', note: o.note || '',
       encaisse: o.encaisse === 0 || o.encaisse === false ? 0 : 1,
       date_encaissement: o.date_encaissement || null,
-      created_at: o.created_at || nowIso(), updated_at: o.updated_at || nowIso(),
+      version: Number(o.version) || 1, created_at: o.created_at || nowIso(), updated_at: o.updated_at || nowIso(),
     }));
     for (const o of out.operations) {
       if (!Number.isInteger(o.id) || !isIsoDate(o.date) || !['recette', 'depense', 'transfert'].includes(o.type)
@@ -165,72 +165,182 @@ const Store = (() => {
   }
 
   // ---------- comptas : base Supabase ou démo ----------
-  // file = { id, nom, role, version, canEdit } ; write() renvoie la nouvelle version, ou null si
-  // les données ont changé entre-temps (autre appareil).
+  // En base, une compta = une ligne de « comptas » (nom, réglages : solde de départ, clôtures,
+  // textes du compte rendu) + une ligne de « operations » par opération. Le numéro (id) de chaque
+  // opération est attribué par la base. Chaque ligne a une « version » : une écriture n'a lieu que
+  // si personne ne l'a modifiée entre-temps (sinon : rechargement et message).
   const ROLES = { proprietaire: 'propriétaire', editeur: 'éditeur', lecteur: 'lecteur' };
+  const OP_FIELDS = ['date', 'type', 'montant', 'compte', 'libelle', 'categorie', 'moyen', 'note', 'encaisse', 'date_encaissement'];
+  const toRow = (op) => {
+    const r = {};
+    for (const k of OP_FIELDS) if (k in op) r[k] = k === 'encaisse' ? !!op.encaisse : op[k];
+    return r;
+  };
+  const fromRow = (r) => ({
+    id: Number(r.id), date: String(r.date).slice(0, 10), type: r.type, montant: Number(r.montant), compte: r.compte,
+    libelle: r.libelle || '', categorie: r.categorie || '', moyen: r.moyen || '', note: r.note || '',
+    encaisse: r.encaisse === false || r.encaisse === 0 ? 0 : 1,
+    date_encaissement: r.date_encaissement ? String(r.date_encaissement).slice(0, 10) : null,
+    version: Number(r.version) || 1, created_at: r.created_at || nowIso(), updated_at: r.updated_at || nowIso(),
+  });
+  const settingsDoc = (settings) => ({ app: 'ma-compta', format: 2, settings });
+
+  // démo : tout est gardé dans ce navigateur, avec les mêmes règles qu'en ligne
+  const DEMO_KEY = 'compta-demo-v2';
+  const demoDoc = () => {
+    const raw = localStorage.getItem(DEMO_KEY);
+    if (raw) return JSON.parse(raw);
+    return { version: 1, nextId: 1, settings: emptyData().settings, operations: [] };
+  };
+  const demoSave = (d) => localStorage.setItem(DEMO_KEY, JSON.stringify(d));
+
   const backend = DEMO ? {
     async list() { return [{ id: 'demo', nom: 'Démo (dans ce navigateur)', role: 'proprietaire' }]; },
-    async open() { return { id: 'demo', nom: 'Démo (dans ce navigateur)', role: 'proprietaire', ...(await this.read()) }; },
-    async read() {
-      const raw = localStorage.getItem('compta-demo-data');
-      return { version: localStorage.getItem('compta-demo-version') || '0', content: raw ? JSON.parse(raw) : emptyData() };
+    async load() {
+      const d = demoDoc();
+      return { id: 'demo', nom: 'Démo (dans ce navigateur)', role: 'proprietaire', version: d.version, nextId: d.nextId,
+        settings: d.settings, operations: d.operations };
     },
-    async write(content, version) {
-      if ((localStorage.getItem('compta-demo-version') || '0') !== version) return null;
-      localStorage.setItem('compta-demo-data', JSON.stringify(content));
-      const v = String(Number(version) + 1);
-      localStorage.setItem('compta-demo-version', v);
-      return v;
+    async saveSettings(settings, version) {
+      const d = demoDoc();
+      if (d.version !== version) return null;
+      d.settings = settings; d.version += 1; demoSave(d);
+      return d.version;
+    },
+    async insertOp(op) {
+      const d = demoDoc();
+      const row = { ...toRow(op), id: d.nextId++, version: 1, created_at: nowIso(), updated_at: nowIso() };
+      d.operations.push(row); demoSave(d);
+      return { row, nextId: d.nextId };
+    },
+    async updateOp(id, fields, version) {
+      const d = demoDoc();
+      const o = d.operations.find((x) => x.id === id);
+      if (!o || o.version !== version) return null;
+      Object.assign(o, toRow(fields), { version: version + 1, updated_at: nowIso() }); demoSave(d);
+      return o;
+    },
+    async deleteOp(id, version) {
+      const d = demoDoc();
+      const i = d.operations.findIndex((x) => x.id === id && x.version === version);
+      if (i < 0) return false;
+      d.operations.splice(i, 1); demoSave(d);
+      return true;
+    },
+    async importAll(ops, nextId, settings) {
+      const d = { version: demoDoc().version + 1, nextId, settings,
+        operations: ops.map((o) => ({ ...toRow(o), id: o.id, version: 1, created_at: o.created_at, updated_at: o.updated_at })) };
+      demoSave(d);
     },
   } : {
     async list() { return db('rpc/mes_comptas', { method: 'POST', body: {} }); },
-    async open(id) {
+    async load(id) {
       const list = await this.list();
       const meta = list.find((c) => String(c.id) === String(id));
       if (!meta) throw err('Cette compta n\'existe plus ou n\'est plus partagée avec vous.', 'NOCOMPTA');
-      return { id: meta.id, nom: meta.nom, role: meta.role, ...(await this.read(meta.id)) };
-    },
-    async read(id = file.id) {
-      const rows = await db(`comptas?id=eq.${Number(id)}&select=data,version`);
+      const cid = Number(meta.id);
+      const rows = await db(`comptas?id=eq.${cid}&select=data,version,prochain_numero`);
       if (!rows.length) throw err('Cette compta n\'existe plus ou n\'est plus partagée avec vous.', 'NOCOMPTA');
-      return { version: String(rows[0].version), content: rows[0].data };
+      // les opérations, par paquets de 1000 (limite de l'API)
+      const operations = [];
+      for (let offset = 0; ; offset += 1000) {
+        const page = await db(`operations?compta_id=eq.${cid}&select=*&order=id&limit=1000&offset=${offset}`);
+        operations.push(...page);
+        if (page.length < 1000) break;
+      }
+      const settings = (rows[0].data && rows[0].data.settings) || emptyData().settings;
+      return { id: cid, nom: meta.nom, role: meta.role, version: rows[0].version, nextId: rows[0].prochain_numero,
+        settings, operations };
     },
-    async write(content, version) {
+    async saveSettings(settings, version) {
       const rows = await db(`comptas?id=eq.${Number(file.id)}&version=eq.${Number(version)}&select=version`, {
         method: 'PATCH',
-        body: { data: content, version: Number(version) + 1, updated_at: new Date().toISOString(), updated_by: getSession().email },
+        body: { data: settingsDoc(settings), version: Number(version) + 1, updated_at: new Date().toISOString(), updated_by: getSession().email },
       });
-      return rows.length ? String(rows[0].version) : null;
+      return rows.length ? rows[0].version : null;
+    },
+    async insertOp(op) {
+      const rows = await db('operations?select=*', {
+        method: 'POST', body: { ...toRow(op), compta_id: Number(file.id), updated_by: getSession().email },
+      });
+      return { row: rows[0], nextId: rows[0].id + 1 };
+    },
+    async updateOp(id, fields, version) {
+      const rows = await db(`operations?compta_id=eq.${Number(file.id)}&id=eq.${Number(id)}&version=eq.${Number(version)}&select=*`, {
+        method: 'PATCH',
+        body: { ...toRow(fields), version: Number(version) + 1, updated_at: new Date().toISOString(), updated_by: getSession().email },
+      });
+      return rows[0] || null;
+    },
+    async deleteOp(id, version) {
+      const rows = await db(`operations?compta_id=eq.${Number(file.id)}&id=eq.${Number(id)}&version=eq.${Number(version)}&select=id`, { method: 'DELETE' });
+      return !!(rows && rows.length);
+    },
+    async importAll(ops, nextId, settings) {
+      await db('rpc/importer_operations', { method: 'POST', body: { cid: Number(file.id), ops, prochain: nextId } });
+      const cur = await db(`comptas?id=eq.${Number(file.id)}&select=version`);
+      await this.saveSettings(settings, cur[0].version);
     },
   };
 
+  // charge une compta en mémoire (réglages + toutes ses opérations)
+  async function load(id) {
+    const r = await backend.load(id);
+    data = normalize({ app: 'ma-compta', operations: r.operations.map(fromRow), settings: r.settings, nextId: r.nextId });
+    file = { id: r.id, nom: r.nom, role: r.role, version: r.version, nextId: data.nextId,
+      canEdit: r.role === 'proprietaire' || r.role === 'editeur' };
+  }
   async function openCompta(id) {
-    const r = await backend.open(id);
-    data = normalize(r.content);
-    file = { id: r.id, nom: r.nom, role: r.role, version: r.version, canEdit: r.role === 'proprietaire' || r.role === 'editeur' };
-    if (!DEMO) localStorage.setItem(CURRENT_KEY, String(r.id));
+    await load(id);
+    if (!DEMO) localStorage.setItem(CURRENT_KEY, String(file.id));
     return 'ready';
   }
+  // recharge la compta ouverte (modifications faites depuis un autre appareil)
+  async function refresh() {
+    if (file) await load(file.id);
+  }
 
-  // Enregistrement avec protection contre l'écrasement : l'écriture n'a lieu que si les données
-  // n'ont pas changé depuis qu'on les a lues (autre appareil) ; sinon on recharge et on prévient.
+  // Les écritures passent l'une après l'autre. Si la base refuse parce que la donnée a changé
+  // ailleurs entre-temps, on recharge tout et on prévient au lieu d'écraser.
   let queue = Promise.resolve();
-  function persist(draft) {
+  function serial(fn) {
     const run = async () => {
       if (!file.canEdit) throw err('Vous avez accès à cette compta en lecture seule.');
-      const v = await backend.write(draft, file.version);
-      if (v !== null) { file.version = v; data = draft; return; }
-      const r = await backend.read();
-      data = normalize(r.content);
-      file.version = r.version;
-      window.dispatchEvent(new Event('compta:reloaded'));
-      throw err('Les données ont été modifiées depuis un autre appareil. Elles viennent d\'être rechargées : '
-        + 'vérifiez puis refaites votre modification.', 'CONFLICT');
+      return fn();
     };
     const p = queue.then(run, run);
     queue = p.catch(() => {});
     return p;
   }
+  async function conflict() {
+    await load(file.id);
+    window.dispatchEvent(new Event('compta:reloaded'));
+    throw err('Les données ont été modifiées depuis un autre appareil. Elles viennent d\'être rechargées : '
+      + 'vérifiez puis refaites votre modification.', 'CONFLICT');
+  }
+  const saveSettings = (settings) => serial(async () => {
+    const v = await backend.saveSettings(settings, file.version);
+    if (v === null) return conflict();
+    file.version = v;
+    data.settings = settings;
+  });
+  const insertOp = (op) => serial(async () => {
+    const { row, nextId } = await backend.insertOp(op);
+    const o = fromRow(row);
+    data.operations.push(o);
+    file.nextId = data.nextId = Math.max(data.nextId, nextId);
+    return o.id;
+  });
+  const updateOp = (existing, fields) => serial(async () => {
+    const row = await backend.updateOp(existing.id, fields, existing.version);
+    if (!row) return conflict();
+    const i = data.operations.findIndex((o) => o.id === existing.id);
+    data.operations[i] = fromRow(row);
+  });
+  const deleteOp = (existing) => serial(async () => {
+    if (!(await backend.deleteOp(existing.id, existing.version))) return conflict();
+    data.operations = data.operations.filter((o) => o.id !== existing.id);
+  });
 
   // ---------- choix, création, partage des comptas ----------
   async function listComptas() {
@@ -240,7 +350,7 @@ const Store = (() => {
     nom = String(nom || '').trim();
     if (!nom) throw err('Donnez un nom à la compta (par exemple le nom de l\'association).');
     if (nom.length > 100) throw err('Nom trop long (100 caractères maximum).');
-    const rows = await db('comptas?select=id', { method: 'POST', body: { nom, data: emptyData() } });
+    const rows = await db('comptas?select=id', { method: 'POST', body: { nom, data: settingsDoc(emptyData().settings) } });
     return openCompta(rows[0].id);
   }
   function ownerOnly() {
@@ -478,36 +588,40 @@ const Store = (() => {
     }
 
     // ---- écritures ----
-    const draft = clone(data);
-    const ok = async (result = { ok: true }) => { await persist(draft); return result; };
+    // réglages de la compta (textes du compte rendu, clôtures, solde de départ)
+    const settings = clone(data.settings);
+    const draft = { ...data, settings };
 
     if (p === '/api/report-info' && method === 'POST') {
       const value = String(b.value ?? '').slice(0, 10000);
-      if (['asso', 'tresorier', 'president'].includes(b.field)) draft.settings.report[b.field] = value;
-      else if (b.field === 'note' && Number.isInteger(Number(b.year))) draft.settings.report.notes[Number(b.year)] = value;
+      if (['asso', 'tresorier', 'president'].includes(b.field)) settings.report[b.field] = value;
+      else if (b.field === 'note' && Number.isInteger(Number(b.year))) settings.report.notes[Number(b.year)] = value;
       else throw err('Champ inconnu');
-      return ok();
+      await saveSettings(settings);
+      return { ok: true };
     }
 
     if (p === '/api/lock' && method === 'POST') {
       const y = Number(b.year);
       if (!Number.isInteger(y)) throw err('Année invalide');
-      const locks = draft.settings.locks;
+      const locks = settings.locks;
       if (b.locked) locks[y] = todayIso();
       else {
         const later = Object.keys(locks).map(Number).filter((l) => l > y);
         if (later.length) throw err(`Rouvrez d'abord l'exercice ${Math.max(...later)}`);
         delete locks[y];
       }
-      return ok();
+      await saveSettings(settings);
+      return { ok: true };
     }
 
     if (p === '/api/opening' && method === 'POST') {
       const cur = getOpening(draft);
       if (b.remove) {
         if (cur && yearLocked(cur.year, draft)) throw err('Le solde de départ concerne un exercice clôturé : rouvrez-le d\'abord');
-        draft.settings.opening = null;
-        return ok();
+        settings.opening = null;
+        await saveSettings(settings);
+        return { ok: true };
       }
       const year = Number(b.year);
       if (!Number.isInteger(year) || year < 1900 || year > 2200) throw err('Année invalide');
@@ -521,23 +635,22 @@ const Store = (() => {
         if (!Number.isFinite(cents)) throw err(`Montant ${c} invalide`);
         val[c] = cents;
       }
-      draft.settings.opening = val;
-      return ok();
+      settings.opening = val;
+      await saveSettings(settings);
+      return { ok: true };
     }
 
+    // opérations : une ligne en base par opération, numéro attribué par la base
     if (p === '/api/operations' && method === 'POST') {
       const op = validateOperation(b);
-      if (yearLocked(op.date.slice(0, 4), draft)) throw err(lockedMsg(op.date.slice(0, 4)));
-      const id = draft.nextId++;
-      draft.operations.push({ id, ...op, created_at: nowIso(), updated_at: nowIso() });
-      return ok({ id });
+      if (yearLocked(op.date.slice(0, 4))) throw err(lockedMsg(op.date.slice(0, 4)));
+      return { id: await insertOp(op) };
     }
 
     const m = p.match(/^\/api\/operations\/(\d+)(\/encaisse)?$/);
     if (m) {
-      const idx = draft.operations.findIndex((o) => o.id === Number(m[1]));
-      if (idx < 0) throw err('Opération introuvable');
-      const existing = draft.operations[idx];
+      const existing = data.operations.find((o) => o.id === Number(m[1]));
+      if (!existing) throw err('Opération introuvable');
 
       if (m[2] && method === 'POST') {
         // encaissement d'un chèque : possible même sur un exercice clôturé
@@ -549,23 +662,23 @@ const Store = (() => {
           if (dateEnc < existing.date) throw err("La date d'encaissement est antérieure à la date du chèque");
         }
         for (const d of [existing.date_encaissement, dateEnc]) {
-          if (d && yearLocked(d.slice(0, 4), draft)) throw err(`Cet encaissement tombe dans l'exercice ${d.slice(0, 4)}, qui est clôturé.`);
+          if (d && yearLocked(d.slice(0, 4))) throw err(`Cet encaissement tombe dans l'exercice ${d.slice(0, 4)}, qui est clôturé.`);
         }
-        Object.assign(existing, { encaisse: b.encaisse ? 1 : 0, date_encaissement: dateEnc, updated_at: nowIso() });
-        return ok();
+        await updateOp(existing, { encaisse: b.encaisse ? 1 : 0, date_encaissement: dateEnc });
+        return { ok: true };
       }
       if (!m[2] && method === 'PUT') {
         const op = validateOperation(b);
         for (const y of [existing.date.slice(0, 4), op.date.slice(0, 4)]) {
-          if (yearLocked(y, draft)) throw err(lockedMsg(y));
+          if (yearLocked(y)) throw err(lockedMsg(y));
         }
-        draft.operations[idx] = { ...existing, ...op, updated_at: nowIso() };
-        return ok();
+        await updateOp(existing, op);
+        return { ok: true };
       }
       if (!m[2] && method === 'DELETE') {
-        if (yearLocked(existing.date.slice(0, 4), draft)) throw err(lockedMsg(existing.date.slice(0, 4)));
-        draft.operations.splice(idx, 1);
-        return ok();
+        if (yearLocked(existing.date.slice(0, 4))) throw err(lockedMsg(existing.date.slice(0, 4)));
+        await deleteOp(existing);
+        return { ok: true };
       }
     }
     throw err('Action inconnue : ' + method + ' ' + p);
@@ -581,18 +694,27 @@ const Store = (() => {
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
 
+  function backupData() {
+    return {
+      app: 'ma-compta', format: 1, nextId: Math.max(file.nextId || 1, data.nextId || 1),
+      operations: data.operations.map(({ version, ...o }) => o), settings: data.settings,
+    };
+  }
   function downloadBackup() {
     const slug = String(file.nom || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase();
-    download(`compta-sauvegarde-${DEMO || !slug ? '' : slug + '-'}${todayIso()}.json`, JSON.stringify(data, null, 1), 'application/json');
+    download(`compta-sauvegarde-${DEMO || !slug ? '' : slug + '-'}${todayIso()}.json`, JSON.stringify(backupData(), null, 1), 'application/json');
   }
 
-  // remplace toutes les données par celles d'un fichier (sauvegarde ou export de la version PC)
+  // remplace toutes les données par celles d'un fichier (sauvegarde ou export de la version PC),
+  // en gardant les numéros des opérations
   async function restore(text) {
     let parsed;
     try { parsed = JSON.parse(text); } catch { throw err("Ce fichier n'est pas un fichier de données Ma Compta (.json attendu)."); }
-    const draft = normalize(parsed);
-    await persist(draft);
-    return { operations: draft.operations.length };
+    const d = normalize(parsed);
+    const ops = d.operations.map(({ version, ...o }) => o);
+    await serial(() => backend.importAll(ops, d.nextId, d.settings));
+    await load(file.id);
+    return { operations: d.operations.length };
   }
 
   const csvCell = (v) => {
@@ -712,7 +834,7 @@ const Store = (() => {
 
   return {
     init, login, signup, setPassword, forgotPassword, signOut,
-    listComptas, openCompta, createCompta, renameCompta, deleteCompta, leaveCompta,
+    listComptas, openCompta, createCompta, renameCompta, deleteCompta, leaveCompta, refresh,
     listShares, addShare, removeShare,
     api, downloadBackup, restore, downloadExport,
     get demo() { return DEMO; },

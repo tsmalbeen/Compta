@@ -9,6 +9,11 @@ La version en ligne se trouve dans le dossier **`docs/`**.
   d'autres personnes, en **lecteur** (consultation) ou en **éditeur** (peut saisir).
 - Les données sont rangées dans une petite base de données **Supabase** (gratuite, sans carte
   bancaire). Le site lui-même ne contient aucune donnée.
+- Chaque opération est **une ligne de la table `operations`**, identifiée par son **numéro**
+  (un entier : 1, 2, 3… dans chaque compta). Ce numéro est attribué par la base à l'enregistrement,
+  n'est **jamais réutilisé** (même après une suppression) et ne peut pas être modifié. C'est le
+  **N°** affiché dans la liste, dans le compte rendu AG (annexe) et dans les exports CSV
+  (« N° pièce ») : reportez-le sur le justificatif (facture, ticket…).
 - Les mots de passe sont gérés par Supabase (chiffrés, avec confirmation par email et
   « mot de passe oublié ») : ils ne sont jamais stockés dans les tables de l'application.
 

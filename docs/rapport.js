@@ -234,7 +234,7 @@ $('#yearSelect').addEventListener('change', (e) => {
   load();
 });
 const withDetail = $('#withDetail');
-withDetail.checked = localStorage.getItem('rapport-detail') === '1';
+withDetail.checked = localStorage.getItem('rapport-detail') !== '0'; // annexe jointe par défaut
 $('#annex').classList.toggle('hidden', !withDetail.checked);
 withDetail.addEventListener('change', () => {
   localStorage.setItem('rapport-detail', withDetail.checked ? '1' : '0');

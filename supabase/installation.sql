@@ -97,3 +97,121 @@ revoke execute on function public.mes_comptas() from anon, public;
 revoke execute on function public.mon_role(bigint) from anon, public;
 grant execute on function public.mes_comptas() to authenticated;
 grant execute on function public.mon_role(bigint) to authenticated;
+
+-- =====================================================================
+-- 7) Les opérations : une ligne par opération
+--    « id » est le numéro de l'opération (N° de pièce) : un entier attribué par la base,
+--    1, 2, 3… dans chaque compta, jamais réutilisé (même après une suppression).
+--    C'est lui qui apparaît partout : liste, compte rendu AG, exports CSV.
+-- =====================================================================
+alter table public.comptas add column if not exists prochain_numero int not null default 1;
+
+create table if not exists public.operations (
+  compta_id         bigint not null references public.comptas (id) on delete cascade,
+  id                int not null check (id > 0),
+  date              date not null,
+  type              text not null check (type in ('recette', 'depense', 'transfert')),
+  montant           bigint not null check (montant > 0),           -- en centimes
+  compte            text not null check (compte in ('banque', 'caisse')),
+  libelle           text not null default '' check (length(libelle) <= 200),
+  categorie         text not null default '' check (length(categorie) <= 80),
+  moyen             text not null default '' check (length(moyen) <= 40),
+  note              text not null default '' check (length(note) <= 1000),
+  encaisse          boolean not null default true,
+  date_encaissement date,
+  version           int not null default 1,                         -- anti-écrasement
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now(),
+  updated_by        text,
+  primary key (compta_id, id)
+);
+create index if not exists operations_date on public.operations (compta_id, date);
+
+-- numéro attribué par la base à chaque nouvelle opération (sauf import, qui garde les numéros)
+create or replace function public.numeroter_operation() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.id is null then
+    update comptas set prochain_numero = prochain_numero + 1
+      where id = new.compta_id returning prochain_numero - 1 into new.id;
+  else
+    update comptas set prochain_numero = greatest(prochain_numero, new.id + 1) where id = new.compta_id;
+  end if;
+  if new.id is null then raise exception 'compta inconnue'; end if;
+  return new;
+end $$;
+drop trigger if exists numeroter_operation on public.operations;
+create trigger numeroter_operation before insert on public.operations
+  for each row execute function public.numeroter_operation();
+
+alter table public.operations enable row level security;
+
+drop policy if exists "voir les operations" on public.operations;
+create policy "voir les operations" on public.operations
+  for select to authenticated using (public.mon_role(compta_id) is not null);
+
+drop policy if exists "saisir des operations" on public.operations;
+create policy "saisir des operations" on public.operations
+  for all to authenticated
+  using (public.mon_role(compta_id) in ('proprietaire', 'editeur'))
+  with check (public.mon_role(compta_id) in ('proprietaire', 'editeur'));
+
+revoke all on public.operations from anon, authenticated;
+grant select, delete on public.operations to authenticated;
+grant insert (compta_id, date, type, montant, compte, libelle, categorie, moyen, note, encaisse,
+              date_encaissement, updated_by) on public.operations to authenticated;
+grant update (date, type, montant, compte, libelle, categorie, moyen, note, encaisse,
+              date_encaissement, version, updated_at, updated_by) on public.operations to authenticated;
+revoke execute on function public.numeroter_operation() from anon, authenticated, public;
+
+-- Import (sauvegarde ou export de la version PC) : remplace toutes les opérations d'une compta
+-- en gardant leurs numéros, en une seule fois (tout ou rien).
+create or replace function public.importer_operations(cid bigint, ops jsonb, prochain int default 1)
+returns int language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  if public.mon_role(cid) not in ('proprietaire', 'editeur') or public.mon_role(cid) is null then
+    raise exception 'Vous n''avez pas le droit de modifier cette compta.';
+  end if;
+  delete from operations where compta_id = cid;
+  update comptas set prochain_numero = 1 where id = cid;
+  insert into operations (compta_id, id, date, type, montant, compte, libelle, categorie, moyen, note,
+                          encaisse, date_encaissement, created_at, updated_at, updated_by)
+  select cid, (o->>'id')::int, (o->>'date')::date, o->>'type', (o->>'montant')::bigint, o->>'compte',
+         coalesce(o->>'libelle', ''), coalesce(o->>'categorie', ''), coalesce(o->>'moyen', ''),
+         coalesce(o->>'note', ''), coalesce(o->>'encaisse', '1') in ('1', 'true'),
+         nullif(o->>'date_encaissement', '')::date,
+         coalesce(nullif(o->>'created_at', '')::timestamptz, now()),
+         coalesce(nullif(o->>'updated_at', '')::timestamptz, now()),
+         auth.jwt() ->> 'email'
+  from jsonb_array_elements(ops) o;
+  get diagnostics n = row_count;
+  update comptas set prochain_numero = greatest(prochain_numero, coalesce(prochain, 1)) where id = cid;
+  return n;
+end $$;
+revoke execute on function public.importer_operations(bigint, jsonb, int) from anon, public;
+grant execute on function public.importer_operations(bigint, jsonb, int) to authenticated;
+
+-- Reprise des comptas créées avant cette version (opérations rangées dans « data ») :
+-- elles passent dans la table, avec leurs numéros, puis sont retirées de « data ».
+do $$
+declare c record;
+begin
+  for c in select id, data from public.comptas where data ? 'operations' loop
+    insert into public.operations (compta_id, id, date, type, montant, compte, libelle, categorie, moyen,
+                                   note, encaisse, date_encaissement, created_at, updated_at)
+    select c.id, (o->>'id')::int, (o->>'date')::date, o->>'type', (o->>'montant')::bigint,
+           coalesce(o->>'compte', 'banque'), coalesce(o->>'libelle', ''), coalesce(o->>'categorie', ''),
+           coalesce(o->>'moyen', ''), coalesce(o->>'note', ''), coalesce(o->>'encaisse', '1') in ('1', 'true'),
+           nullif(o->>'date_encaissement', '')::date,
+           coalesce(nullif(o->>'created_at', '')::timestamptz, now()),
+           coalesce(nullif(o->>'updated_at', '')::timestamptz, now())
+    from jsonb_array_elements(c.data->'operations') o
+    on conflict do nothing;
+    update public.comptas
+       set prochain_numero = greatest(prochain_numero, coalesce((c.data->>'nextId')::int, 1)),
+           data = (c.data - 'operations' - 'nextId') || '{"format": 2}',
+           version = version + 1
+     where id = c.id;
+  end loop;
+end $$;

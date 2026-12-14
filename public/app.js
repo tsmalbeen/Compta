@@ -405,7 +405,8 @@ function openOp(op = null, duplicate = false) {
   f.reset();
   $('#opError').textContent = '';
   editingId = op && !duplicate ? op.id : null;
-  $('#opTitle').textContent = editingId ? 'Modifier l\'opération' : (duplicate ? 'Copie d\'opération' : 'Nouvelle opération');
+  $('#opTitle').textContent = editingId ? `Opération n° ${editingId}`
+    : (duplicate ? 'Copie d\'opération (nouveau numéro)' : 'Nouvelle opération');
   $('#opDelete').classList.toggle('hidden', !editingId);
   const defDate = state.year === new Date().getFullYear() || state.locked ? today() : `${state.year}-01-01`;
   // opération d'un exercice clôturé : consultation seulement
@@ -447,10 +448,11 @@ $('#opForm').addEventListener('submit', async (e) => {
     compte: f.type.value === 'transfert' ? f.sens.value : f.compte.value,
   };
   try {
+    let num = editingId;
     if (editingId) await api(`/api/operations/${editingId}`, { method: 'PUT', body });
-    else await api('/api/operations', { method: 'POST', body });
+    else num = (await api('/api/operations', { method: 'POST', body })).id;
     $('#opDialog').close();
-    toast(editingId ? 'Opération modifiée' : 'Opération ajoutée');
+    toast(editingId ? `Opération n° ${num} modifiée` : `Opération n° ${num} enregistrée : notez ce numéro sur le justificatif`);
     const y = Number(body.date.slice(0, 4));
     await loadYears();
     await loadYear(y);
@@ -460,10 +462,10 @@ $('#opForm').addEventListener('submit', async (e) => {
 });
 
 $('#opDelete').addEventListener('click', async () => {
-  if (!editingId || !confirm('Supprimer définitivement cette opération ?')) return;
+  if (!editingId || !confirm(`Supprimer définitivement l'opération n° ${editingId} ?\n\nSon numéro ne sera pas réutilisé.`)) return;
   await api(`/api/operations/${editingId}`, { method: 'DELETE' });
   $('#opDialog').close();
-  toast('Opération supprimée');
+  toast(`Opération n° ${editingId} supprimée`);
   await loadYear(state.year);
 });
 $('#opCancel').addEventListener('click', () => $('#opDialog').close());
