@@ -296,7 +296,7 @@ const Store = (() => {
     return 'ready';
   }
   // recharge la compta ouverte (modifications faites depuis un autre appareil)
-  async function refresh() {
+  async function reloadCompta() {
     if (file) await load(file.id);
   }
 
@@ -834,7 +834,7 @@ const Store = (() => {
 
   return {
     init, login, signup, setPassword, forgotPassword, signOut,
-    listComptas, openCompta, createCompta, renameCompta, deleteCompta, leaveCompta, refresh,
+    listComptas, openCompta, createCompta, renameCompta, deleteCompta, leaveCompta, refresh: reloadCompta,
     listShares, addShare, removeShare,
     api, downloadBackup, restore, downloadExport,
     get demo() { return DEMO; },
