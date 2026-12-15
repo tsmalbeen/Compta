@@ -247,6 +247,20 @@
   </div>
 </dialog>
 
+<dialog id="saveDialog" class="save-dialog">
+  <form method="dialog" class="op-form">
+    <h2 id="saveTitle">Opération enregistrée</h2>
+    <p class="muted" style="margin:0">Notez ce numéro sur le justificatif (facture, ticket…).</p>
+    <p style="margin:0">Voulez-vous télécharger une sauvegarde des données maintenant ?
+      Gardez-la en lieu sûr (clé USB, autre ordinateur…).</p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="submit" class="btn" value="later">Plus tard</button>
+      <button type="submit" class="btn primary" value="save" id="saveNow">Télécharger la sauvegarde</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="openingDialog">
   <form id="openingForm" method="dialog" class="op-form">
     <h2>Solde de départ</h2>

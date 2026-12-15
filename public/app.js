@@ -452,7 +452,8 @@ $('#opForm').addEventListener('submit', async (e) => {
     if (editingId) await api(`/api/operations/${editingId}`, { method: 'PUT', body });
     else num = (await api('/api/operations', { method: 'POST', body })).id;
     $('#opDialog').close();
-    toast(editingId ? `Opération n° ${num} modifiée` : `Opération n° ${num} enregistrée : notez ce numéro sur le justificatif`);
+    if (editingId) toast(`Opération n° ${num} modifiée`);
+    else proposeBackup(num);
     const y = Number(body.date.slice(0, 4));
     await loadYears();
     await loadYear(y);
@@ -604,3 +605,19 @@ document.addEventListener('keydown', (e) => {
   const me = await fetch('/api/me').then((r) => r.json());
   if (me.logged) startApp(); else showAuth();
 })();
+
+// ---------- après chaque ajout : proposer de télécharger une sauvegarde ----------
+function proposeBackup(num) {
+  $('#saveTitle').textContent = `Opération n° ${num} enregistrée`;
+  $('#saveDialog').returnValue = '';
+  $('#saveDialog').showModal();
+  $('#saveNow').focus();
+}
+$('#saveDialog').addEventListener('close', () => {
+  if ($('#saveDialog').returnValue === 'save') {
+    location.href = '/api/backup';
+    toast('Sauvegarde téléchargée');
+  }
+});
+// clic à côté de la fenêtre = fermer
+$('#saveDialog').addEventListener('click', (e) => { if (e.target === $('#saveDialog')) $('#saveDialog').close(); });
