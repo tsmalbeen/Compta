@@ -215,3 +215,53 @@ begin
      where id = c.id;
   end loop;
 end $$;
+
+-- =====================================================================
+-- 8) Comptes libres (banque, caisse, livret d'épargne…) : chaque compta crée, nomme, renomme
+--    et supprime ses propres comptes (liste rangée dans comptas.data → settings.comptes).
+--    Une opération indique son compte ; un transfert indique aussi le compte d'arrivée (« vers »).
+-- =====================================================================
+alter table public.operations add column if not exists vers text;
+alter table public.operations drop constraint if exists operations_compte_check;
+alter table public.operations drop constraint if exists operations_vers_check;
+alter table public.operations drop constraint if exists operations_compte_format;
+alter table public.operations add constraint operations_compte_format
+  check (length(compte) between 1 and 40 and (vers is null or length(vers) between 1 and 40));
+-- anciens transferts : l'autre compte était implicite (banque ↔ caisse)
+update public.operations set vers = case compte when 'banque' then 'caisse' else 'banque' end
+  where type = 'transfert' and vers is null;
+alter table public.operations drop constraint if exists operations_transfert_vers;
+alter table public.operations add constraint operations_transfert_vers
+  check ((type = 'transfert') = (vers is not null) and (vers is null or vers <> compte));
+
+grant insert (vers) on public.operations to authenticated;
+grant update (vers) on public.operations to authenticated;
+
+create or replace function public.importer_operations(cid bigint, ops jsonb, prochain int default 1)
+returns int language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  if public.mon_role(cid) is null or public.mon_role(cid) not in ('proprietaire', 'editeur') then
+    raise exception 'Vous n''avez pas le droit de modifier cette compta.';
+  end if;
+  delete from operations where compta_id = cid;
+  update comptas set prochain_numero = 1 where id = cid;
+  insert into operations (compta_id, id, date, type, montant, compte, vers, libelle, categorie, moyen, note,
+                          encaisse, date_encaissement, created_at, updated_at, updated_by)
+  select cid, (o->>'id')::int, (o->>'date')::date, o->>'type', (o->>'montant')::bigint, o->>'compte',
+         case when o->>'type' = 'transfert'
+              then coalesce(nullif(o->>'vers', ''), case o->>'compte' when 'banque' then 'caisse' else 'banque' end)
+         end,
+         coalesce(o->>'libelle', ''), coalesce(o->>'categorie', ''), coalesce(o->>'moyen', ''),
+         coalesce(o->>'note', ''), coalesce(o->>'encaisse', '1') in ('1', 'true'),
+         nullif(o->>'date_encaissement', '')::date,
+         coalesce(nullif(o->>'created_at', '')::timestamptz, now()),
+         coalesce(nullif(o->>'updated_at', '')::timestamptz, now()),
+         auth.jwt() ->> 'email'
+  from jsonb_array_elements(ops) o;
+  get diagnostics n = row_count;
+  update comptas set prochain_numero = greatest(prochain_numero, coalesce(prochain, 1)) where id = cid;
+  return n;
+end $$;
+revoke execute on function public.importer_operations(bigint, jsonb, int) from anon, public;
+grant execute on function public.importer_operations(bigint, jsonb, int) to authenticated;

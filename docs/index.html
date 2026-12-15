@@ -35,6 +35,7 @@
         <button class="btn" id="menuBtn" aria-haspopup="true">⋯</button>
         <div class="menu-list hidden" id="menuList">
           <div class="menu-info" id="fileInfo"></div>
+          <a href="#" id="comptesLink" class="write-only">Comptes (banque, caisse, livret…)…</a>
           <a href="#" id="openingLink" class="write-only">Solde de départ…</a>
           <a href="#" id="lockLink" class="write-only">Clôturer l'exercice…</a>
           <a href="#" id="exportYear">Exporter l'année (Excel / CSV)</a>
@@ -112,14 +113,10 @@
             <option value="">Tout</option>
             <option value="recette">Recettes</option>
             <option value="depense">Dépenses</option>
-            <option value="transfert">Transferts banque ↔ caisse</option>
+            <option value="transfert">Transferts entre comptes</option>
             <option value="attente">Chèques non encaissés</option>
           </select>
-          <select id="fCompte" aria-label="Compte">
-            <option value="">Banque et caisse</option>
-            <option value="banque">Banque</option>
-            <option value="caisse">Caisse</option>
-          </select>
+          <select id="fCompte" aria-label="Compte"></select>
           <select id="fMonth" aria-label="Mois"></select>
           <select id="fCat" aria-label="Catégorie"></select>
         </div>
@@ -158,18 +155,14 @@
       <label>Montant (€) <input type="text" name="montant" inputmode="decimal" placeholder="0,00" required></label>
     </div>
     <label>Libellé <input type="text" name="libelle" placeholder="ex : Courses Carrefour" maxlength="200"></label>
-    <label id="compteWrap">Compte
-      <select name="compte">
-        <option value="banque">Banque</option>
-        <option value="caisse">Caisse (liquide)</option>
-      </select>
-    </label>
-    <label id="sensWrap" class="hidden">Sens du transfert
-      <select name="sens">
-        <option value="banque">Banque → Caisse (retrait d'espèces)</option>
-        <option value="caisse">Caisse → Banque (dépôt d'espèces)</option>
-      </select>
-    </label>
+    <div class="row">
+      <label id="compteWrap"><span id="compteLbl">Compte</span>
+        <select name="compte"></select>
+      </label>
+      <label id="versWrap" class="hidden">Vers le compte
+        <select name="vers"></select>
+      </label>
+    </div>
     <div class="row" id="catMoyenRow">
       <label>Catégorie <input type="text" name="categorie" list="catList" placeholder="ex : Alimentation" maxlength="80"></label>
       <label>Moyen de paiement
@@ -233,20 +226,38 @@
   </div>
 </dialog>
 
+<dialog id="comptesDialog">
+  <div class="op-form">
+    <h2>Comptes</h2>
+    <p class="muted" style="margin:0">Les comptes où se trouve l'argent de l'association : compte bancaire, caisse
+      (espèces), livret d'épargne… Chaque opération est rattachée à un compte, et un transfert fait passer
+      de l'argent d'un compte à un autre.</p>
+    <ul id="comptesList" class="comptes-list"></ul>
+    <form id="newCompteForm" class="row share-row">
+      <label>Nouveau compte <input type="text" name="nom" maxlength="40" required placeholder="ex. : Livret A"></label>
+      <button type="submit" class="btn primary">Ajouter</button>
+    </form>
+    <p class="muted" style="margin:0;font-size:12px">Un compte ne peut être supprimé que s'il n'est utilisé par aucune
+      opération : sinon, renommez-le.</p>
+    <p class="error" id="comptesError"></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="comptesClose">Fermer</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="openingDialog">
   <form id="openingForm" method="dialog" class="op-form">
     <h2>Solde de départ</h2>
     <p class="muted" style="margin:0">
-      Indiquez combien vous aviez en banque et en caisse (liquide) au moment où vous commencez à
+      Indiquez combien vous aviez sur chaque compte (banque, caisse, livret…) au moment où vous commencez à
       utiliser l'application, par exemple le résultat de l'année précédente. Ces montants servent de
       point de départ aux soldes, sans compter dans les recettes.
       Mettez un signe moins si c'est négatif (ex. : -150).
     </p>
     <label>Au 1er janvier de l'année <input type="number" name="year" min="1900" max="2200" required></label>
-    <div class="row">
-      <label>Banque (€) <input type="text" name="banque" inputmode="decimal" placeholder="0,00"></label>
-      <label>Caisse (€) <input type="text" name="caisse" inputmode="decimal" placeholder="0,00"></label>
-    </div>
+    <div class="opening-soldes" id="openingSoldes"></div>
     <p class="muted" style="margin:0;font-size:12px">
       Les opérations saisies avant cette année ne comptent plus dans le solde : le solde de départ les remplace.
     </p>

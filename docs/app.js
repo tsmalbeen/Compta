@@ -10,12 +10,15 @@ const signed = (cents) => (cents > 0 ? '+' : '') + eur(cents);
 const cls = (cents) => (cents > 0 ? 'pos' : cents < 0 ? 'neg' : '');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtDate = (d) => d.split('-').reverse().join('/');
-const COMPTES = ['banque', 'caisse'];
-const NOM = { banque: 'Banque', caisse: 'Caisse' };
-const OTHER = { banque: 'caisse', caisse: 'banque' };
+// comptes de la compta ouverte (banque, caisse, livret…) : [{ id, nom }], chargés avec l'année
+let COMPTES = [];
+const nomCompte = (id) => (COMPTES.find((c) => c.id === id) || {}).nom || id;
+const ids = () => COMPTES.map((c) => c.id);
+// compte « espèces » : celui dont le nom évoque la caisse ou le liquide
+const compteEspeces = () => (COMPTES.find((c) => /caisse|esp[eè]ce|liquide/i.test(c.nom)) || {}).id;
 // Effet d'une opération sur un compte (en centimes, signé)
 function effect(o, compte) {
-  if (o.type === 'transfert') return o.compte === compte ? -o.montant : o.montant;
+  if (o.type === 'transfert') return o.compte === compte ? -o.montant : (o.vers === compte ? o.montant : 0);
   if (o.compte !== compte) return 0;
   return o.type === 'recette' ? o.montant : -o.montant;
 }
@@ -205,8 +208,9 @@ async function loadYears() {
 async function loadYear(year) {
   state.year = year;
   const [data, cats] = await Promise.all([api(`/api/operations?year=${year}`), api('/api/categories')]);
-  state.report = data.report; // { banque: {all, cleared}, caisse: {all, cleared} }
-  state.reportTotal = data.report.banque.all + data.report.caisse.all;
+  COMPTES = data.comptes;
+  state.report = data.report; // { idCompte: {all, cleared} } au 1er janvier
+  state.reportTotal = ids().reduce((t, c) => t + data.report[c].all, 0);
   state.opening = data.opening;
   state.locked = data.locked; // date de clôture ou null
   state.ops = data.operations;
@@ -310,35 +314,46 @@ function renderKpis(months) {
 
 // Soldes au 31/12 par compte : « all » = tous chèques, « cleared » = chèques encaissés seulement
 function renderAccounts() {
+  const k = (lbl, val, sub, cardCls = '') =>
+    `<div class="kpi ${cardCls}"><div class="lbl">${lbl}</div><div class="val ${cls(val)}">${eur(val)}</div><div class="sub">${sub}</div></div>`;
+  if (!COMPTES.length) {
+    $('#accounts').innerHTML = `<div class="kpi total no-account"><div class="lbl">Aucun compte</div>
+      <div class="sub">Créez les comptes de l'association (par exemple Banque, Caisse, Livret A) pour commencer à saisir des opérations.</div>
+      <div><button class="btn primary write-only" type="button" id="firstAccount">+ Créer un compte</button></div></div>`;
+    const fb = $('#firstAccount');
+    if (fb) fb.addEventListener('click', openComptes);
+    return;
+  }
   const end = {};
-  for (const c of COMPTES) {
+  for (const c of ids()) {
     end[c] = {
       all: state.report[c].all + state.ops.reduce((s, o) => s + effect(o, c), 0),
       cleared: state.report[c].cleared + state.ops.filter((o) => o.encaisse).reduce((s, o) => s + effect(o, c), 0),
     };
   }
-  const totalAll = end.banque.all + end.caisse.all;
-  const totalCleared = end.banque.cleared + end.caisse.cleared;
+  const totalAll = ids().reduce((t, c) => t + end[c].all, 0);
+  const totalCleared = ids().reduce((t, c) => t + end[c].cleared, 0);
   const pending = state.ops.filter((o) => !o.encaisse).length;
-  const gap = totalAll - totalCleared;
   const startLbl = state.opening && state.opening.year === state.year ? 'solde de départ au 1/01' : 'au 1/01';
-  const k = (lbl, val, sub, extra = '', cardCls = '') =>
-    `<div class="kpi ${cardCls}"><div class="lbl">${lbl}</div><div class="val ${cls(val)}">${eur(val)}</div><div class="sub">${sub}</div></div>`;
-  const pendingTxt = pending || gap
-    ? `${pending} chèque${pending > 1 ? 's' : ''} en attente cette année · écart ${signed(gap)}`
-    : 'aucun chèque en attente';
+  const cards = COMPTES.map((c) => {
+    const gap = end[c.id].all - end[c.id].cleared;
+    const p = state.ops.filter((o) => !o.encaisse && effect(o, c.id) !== 0).length;
+    return gap || p
+      ? k(`${esc(c.nom)} <span class="muted">(chèques encaissés)</span>`, end[c.id].cleared,
+        `avec tous les chèques : ${eur(end[c.id].all)}<br>${p} chèque${p > 1 ? 's' : ''} en attente · écart ${signed(gap)}`)
+      : k(esc(c.nom), end[c.id].all, `${startLbl} : ${eur(state.report[c.id].all)}`);
+  });
+  const manage = '<a href="#" class="comptes-edit write-only">gérer les comptes</a>';
+  const openingLink = `<a href="#" class="opening-edit write-only">${state.opening ? 'modifier le départ' : 'définir un solde de départ'}</a>`;
   $('#accounts').innerHTML = [
-    k('Banque <span class="muted">(chèques encaissés)</span>', end.banque.cleared,
-      `avec tous les chèques : ${eur(end.banque.all)}<br>${pendingTxt}`),
-    k('Caisse <span class="muted">(liquide)</span>', end.caisse.all,
-      `${startLbl} : ${eur(state.report.caisse.all)}`),
+    ...cards,
     k('Total réel <span class="muted">(chèques encaissés)</span>', totalCleared,
-      'banque + caisse, sans les chèques en attente', '', 'total'),
+      `tous les comptes, sans les chèques en attente${pending ? ` (${pending})` : ''} · ${manage}`, 'total'),
     k('Total prévu <span class="muted">(tous chèques)</span>', totalAll,
-      `${startLbl} : ${eur(state.reportTotal)} · <a href="#" class="opening-edit write-only">${state.opening ? 'modifier le départ' : 'définir un solde de départ'}</a>`,
-      '', 'total'),
+      `${startLbl} : ${eur(state.reportTotal)} · ${openingLink}`, 'total'),
   ].join('');
   $('#accounts .opening-edit').addEventListener('click', (e) => { e.preventDefault(); openOpening(); });
+  $('#accounts .comptes-edit').addEventListener('click', (e) => { e.preventDefault(); openComptes(); });
 }
 
 function renderChart(months) {
@@ -424,7 +439,10 @@ function renderCats(sel, type, css) {
 }
 
 function renderFilters() {
-  const keepM = $('#fMonth').value, keepC = $('#fCat').value;
+  const keepM = $('#fMonth').value, keepC = $('#fCat').value, keepCp = $('#fCompte').value;
+  $('#fCompte').innerHTML = '<option value="">Tous les comptes</option>'
+    + COMPTES.map((c) => `<option value="${esc(c.id)}">${esc(c.nom)}</option>`).join('');
+  if (ids().includes(keepCp)) $('#fCompte').value = keepCp;
   $('#fMonth').innerHTML = '<option value="">Tous les mois</option>' + MONTHS.map((m, i) => `<option value="${i}">${m}</option>`).join('');
   const cats = [...new Set(state.ops.map((o) => o.categorie).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
   $('#fCat').innerHTML = '<option value="">Toutes catégories</option>' + cats.map((c) => `<option>${esc(c)}</option>`).join('');
@@ -453,8 +471,8 @@ function renderOps() {
       <td class="lib">${esc(o.libelle) || '<span class="muted">—</span>'}${o.note ? `<div class="note">${esc(o.note)}</div>` : ''}</td>
       <td>${o.categorie ? `<span class="tag">${esc(o.categorie)}</span>` : ''}</td>
       <td>${o.type === 'transfert'
-        ? `${NOM[o.compte]} → ${NOM[OTHER[o.compte]]}`
-        : `<span class="tag ${o.compte}">${NOM[o.compte]}</span>`}</td>
+        ? `${esc(nomCompte(o.compte))} → ${esc(nomCompte(o.vers))}`
+        : `<span class="tag">${esc(nomCompte(o.compte))}</span>`}</td>
       <td class="muted">${o.type === 'transfert' ? 'Transfert' : esc(o.moyen)}</td>
       <td class="c">${o.moyen === 'Chèque'
         ? `<input type="checkbox" data-act="encaisse" ${o.encaisse ? 'checked' : ''} ${Store.readOnly ? 'disabled' : ''} title="${o.encaisse ? 'Encaissé' : 'Pas encore encaissé'}" aria-label="Chèque encaissé">${o.encaisse ? '' : '<span class="pending">en attente</span>'}`
@@ -472,7 +490,7 @@ function renderOps() {
   // avec un filtre de compte : variation du compte (transferts compris) ; sinon recettes − dépenses
   const cp = $('#fCompte').value;
   const net = cp ? ops.reduce((s, o) => s + effect(o, cp), 0) : rec - dep;
-  const netLbl = cp ? `variation ${NOM[cp].toLowerCase()}` : 'solde';
+  const netLbl = cp ? `variation ${esc(nomCompte(cp))}` : 'solde';
   $('#opsTable tfoot').innerHTML = ops.length
     ? `<tr><td colspan="7">${ops.length} opération${ops.length > 1 ? 's' : ''} · ${netLbl} <span class="${cls(net)}">${signed(net)}</span></td>
        <td class="r">${eur(rec)}</td><td class="r">${eur(dep)}</td><td></td></tr>` : '';
@@ -488,9 +506,9 @@ let editingId = null;
 function syncForm() {
   const f = $('#opForm');
   const transfert = f.type.value === 'transfert';
-  $('#compteWrap').classList.toggle('hidden', transfert);
+  $('#compteLbl').textContent = transfert ? 'Du compte' : 'Compte';
   $('#catMoyenRow').classList.toggle('hidden', transfert);
-  $('#sensWrap').classList.toggle('hidden', !transfert);
+  $('#versWrap').classList.toggle('hidden', !transfert);
   // la case « chèque encaissé » n'apparaît que pour un paiement par chèque
   $('#encaisseWrap').classList.toggle('hidden', transfert || f.moyen.value !== 'Chèque');
   $('#dateEncWrap').classList.toggle('hidden', !f.encaisse.checked);
@@ -498,15 +516,35 @@ function syncForm() {
   f.libelle.placeholder = transfert ? 'ex : Retrait distributeur' : 'ex : Courses Carrefour';
 }
 $('#opForm').moyen.addEventListener('change', (e) => {
-  // espèces = caisse ; carte, virement, chèque… = banque
-  if (e.target.value) e.target.form.compte.value = e.target.value === 'Espèces' ? 'caisse' : 'banque';
+  // espèces → le compte « caisse » ; autre moyen alors que la caisse est choisie → premier autre compte
+  const f = e.target.form, esp = compteEspeces();
+  if (esp && e.target.value === 'Espèces') f.compte.value = esp;
+  else if (esp && e.target.value && f.compte.value === esp) {
+    const autre = ids().find((c) => c !== esp);
+    if (autre) f.compte.value = autre;
+  }
   syncForm();
 });
 $('#opForm').querySelectorAll('input[name=type]').forEach((r) => r.addEventListener('change', syncForm));
 $('#opForm').encaisse.addEventListener('change', syncForm);
+function fillCompteSelects() {
+  const f = $('#opForm');
+  const opts = COMPTES.map((c) => `<option value="${esc(c.id)}">${esc(c.nom)}</option>`).join('');
+  f.compte.innerHTML = opts;
+  f.vers.innerHTML = opts;
+}
 function openOp(op = null, duplicate = false) {
+  if (!COMPTES.length && !op) {
+    if (!Store.readOnly && confirm('Cette compta n\'a encore aucun compte (banque, caisse…).\n\nCréer un compte maintenant ?')) openComptes();
+    return;
+  }
   const f = $('#opForm');
   f.reset();
+  fillCompteSelects();
+  // par défaut : premier compte qui n'est pas la caisse, et la caisse (ou le 2e compte) en arrivée
+  const esp = compteEspeces();
+  f.compte.value = ids().find((c) => c !== esp) || ids()[0];
+  f.vers.value = ids().find((c) => c !== f.compte.value) || '';
   $('#opError').textContent = '';
   editingId = op && !duplicate ? op.id : null;
   $('#opTitle').textContent = editingId ? `Opération n° ${editingId}`
@@ -529,7 +567,7 @@ function openOp(op = null, duplicate = false) {
     f.categorie.value = op.categorie;
     f.moyen.value = op.moyen;
     f.compte.value = op.compte;
-    f.sens.value = op.compte;
+    if (op.vers) f.vers.value = op.vers;
     f.note.value = op.note;
     // une copie de chèque repart « non encaissé »
     f.encaisse.checked = duplicate ? false : !!op.encaisse;
@@ -552,7 +590,8 @@ $('#opForm').addEventListener('submit', async (e) => {
     libelle: f.libelle.value, categorie: f.categorie.value, moyen: f.moyen.value, note: f.note.value,
     encaisse: f.encaisse.checked,
     date_encaissement: f.encaisse.checked ? f.date_encaissement.value : null,
-    compte: f.type.value === 'transfert' ? f.sens.value : f.compte.value,
+    compte: f.compte.value,
+    vers: f.type.value === 'transfert' ? f.vers.value : null,
   };
   try {
     let num = editingId;
@@ -638,10 +677,13 @@ function openOpening() {
   f.reset();
   $('#openingError').textContent = '';
   f.year.value = state.opening ? state.opening.year : state.year;
-  for (const c of COMPTES) f[c].value = state.opening ? (state.opening[c] / 100).toFixed(2).replace('.', ',') : '';
+  if (!COMPTES.length) { alert('Créez d\'abord les comptes (menu ⋯ › Comptes).'); return; }
+  $('#openingSoldes').innerHTML = COMPTES.map((c) => `<label>${esc(c.nom)} (€)
+      <input type="text" data-compte="${esc(c.id)}" inputmode="decimal" placeholder="0,00"
+        value="${state.opening && state.opening.soldes[c.id] ? (state.opening.soldes[c.id] / 100).toFixed(2).replace('.', ',') : ''}"></label>`).join('');
   $('#openingDelete').classList.toggle('hidden', !state.opening);
   $('#openingDialog').showModal();
-  f.banque.focus();
+  $('#openingSoldes input').focus();
 }
 // ---------- restauration d'une sauvegarde ----------
 $('#restoreLink').addEventListener('click', (e) => { e.preventDefault(); $('#restoreFile').click(); });
@@ -675,7 +717,9 @@ $('#openingForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target;
   try {
-    await api('/api/opening', { method: 'POST', body: { year: f.year.value, banque: f.banque.value, caisse: f.caisse.value } });
+    const soldes = {};
+    f.querySelectorAll('#openingSoldes input').forEach((i) => { soldes[i.dataset.compte] = i.value; });
+    await api('/api/opening', { method: 'POST', body: { year: f.year.value, soldes } });
     $('#openingDialog').close();
     toast('Solde de départ enregistré');
     await loadYears();
@@ -773,4 +817,61 @@ $('#deleteCompta').addEventListener('click', async () => {
     $('#shareDialog').close();
     showStep('choose');
   } catch (err) { $('#shareError').textContent = err.message; }
+});
+
+// ---------- comptes (banque, caisse, livret…) : créer, renommer, supprimer ----------
+async function openComptes() {
+  $('#comptesError').textContent = '';
+  $('#newCompteForm').reset();
+  renderComptes();
+  if (!$('#comptesDialog').open) $('#comptesDialog').showModal();
+  $('#newCompteForm').nom.focus();
+}
+function renderComptes() {
+  const list = $('#comptesList');
+  if (!COMPTES.length) { list.innerHTML = '<li class="muted">Aucun compte pour l\'instant.</li>'; return; }
+  list.innerHTML = COMPTES.map((c) => `<li data-id="${esc(c.id)}">
+      <input type="text" value="${esc(c.nom)}" maxlength="40" aria-label="Nom du compte">
+      <button type="button" class="btn small" data-act="rename">Renommer</button>
+      <button type="button" class="btn small danger" data-act="delete">Supprimer</button></li>`).join('');
+  list.querySelectorAll('li[data-id]').forEach((li) => {
+    const id = li.dataset.id, input = li.querySelector('input');
+    const rename = async () => {
+      $('#comptesError').textContent = '';
+      if (input.value.trim() === nomCompte(id)) return;
+      try {
+        await api(`/api/comptes/${encodeURIComponent(id)}`, { method: 'PUT', body: { nom: input.value } });
+        toast('Compte renommé');
+        await loadYear(state.year);
+        renderComptes();
+      } catch (e) { $('#comptesError').textContent = e.message; }
+    };
+    li.querySelector('[data-act=rename]').addEventListener('click', rename);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); rename(); } });
+    li.querySelector('[data-act=delete]').addEventListener('click', async () => {
+      $('#comptesError').textContent = '';
+      const nom = nomCompte(id);
+      if (!confirm(`Supprimer le compte « ${nom} » ?\n\nC'est possible seulement s'il n'est utilisé par aucune opération (toutes années confondues).`)) return;
+      try {
+        await api(`/api/comptes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        toast(`Compte « ${nom} » supprimé`);
+        await loadYear(state.year);
+        renderComptes();
+      } catch (e) { $('#comptesError').textContent = e.message; }
+    });
+  });
+}
+$('#comptesLink').addEventListener('click', (e) => { e.preventDefault(); openComptes(); });
+$('#comptesClose').addEventListener('click', () => $('#comptesDialog').close());
+$('#newCompteForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#comptesError').textContent = '';
+  try {
+    await api('/api/comptes', { method: 'POST', body: { nom: e.target.nom.value } });
+    toast(`Compte « ${e.target.nom.value.trim()} » créé`);
+    e.target.reset();
+    await loadYear(state.year);
+    renderComptes();
+    e.target.nom.focus();
+  } catch (err) { $('#comptesError').textContent = err.message; }
 });

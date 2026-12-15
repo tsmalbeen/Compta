@@ -10,7 +10,6 @@ const Store = (() => {
   const CFG = window.COMPTA_CONFIG || {};
   const URL_BASE = String(CFG.supabaseUrl || '').replace(/\/+$/, '');
   const KEY = CFG.supabaseKey || '';
-  const COMPTES = ['banque', 'caisse'];
 
   // mode démo : ?demo dans l'adresse (mémorisé pour l'onglet)
   if (new URLSearchParams(location.search).has('demo')) sessionStorage.setItem('compta-demo', '1');
@@ -33,9 +32,12 @@ const Store = (() => {
   function emptyData() {
     return {
       app: 'ma-compta', format: 1, nextId: 1, operations: [],
-      settings: { opening: null, locks: {}, report: { asso: '', tresorier: '', president: '', notes: {} } },
+      settings: { comptes: [], nextCompte: 1, opening: null, locks: {}, report: { asso: '', tresorier: '', president: '', notes: {} } },
     };
   }
+  // anciens comptes fixes (version PC et premières versions en ligne)
+  const ANCIENS = { banque: 'Banque', caisse: 'Caisse' };
+  const autreAncien = (c) => (c === 'banque' ? 'caisse' : 'banque');
 
   // Vérifie et complète des données (base en ligne, sauvegarde ou export de la version PC)
   function normalize(d) {
@@ -43,23 +45,44 @@ const Store = (() => {
       throw err("Ce fichier n'est pas un fichier de données Ma Compta.");
     }
     const out = emptyData();
-    out.operations = d.operations.map((o) => ({
-      id: Number(o.id), date: String(o.date), type: o.type, montant: Number(o.montant),
-      compte: o.compte || (o.moyen === 'Espèces' ? 'caisse' : 'banque'),
-      libelle: o.libelle || '', categorie: o.categorie || '', moyen: o.moyen || '', note: o.note || '',
-      encaisse: o.encaisse === 0 || o.encaisse === false ? 0 : 1,
-      date_encaissement: o.date_encaissement || null,
-      version: Number(o.version) || 1, created_at: o.created_at || nowIso(), updated_at: o.updated_at || nowIso(),
-    }));
+    const s = d.settings || {};
+    out.operations = d.operations.map((o) => {
+      const compte = String(o.compte || (o.moyen === 'Espèces' ? 'caisse' : 'banque'));
+      return {
+        id: Number(o.id), date: String(o.date), type: o.type, montant: Number(o.montant), compte,
+        vers: o.type === 'transfert' ? String(o.vers || autreAncien(compte)) : null,
+        libelle: o.libelle || '', categorie: o.categorie || '', moyen: o.moyen || '', note: o.note || '',
+        encaisse: o.encaisse === 0 || o.encaisse === false ? 0 : 1,
+        date_encaissement: o.date_encaissement || null,
+        version: Number(o.version) || 1, created_at: o.created_at || nowIso(), updated_at: o.updated_at || nowIso(),
+      };
+    });
     for (const o of out.operations) {
       if (!Number.isInteger(o.id) || !isIsoDate(o.date) || !['recette', 'depense', 'transfert'].includes(o.type)
-          || !Number.isInteger(o.montant) || !COMPTES.includes(o.compte)) {
+          || !Number.isInteger(o.montant) || !o.compte || (o.type === 'transfert' && (!o.vers || o.vers === o.compte))) {
         throw err(`Opération invalide dans le fichier (n° ${o.id}).`);
       }
     }
     out.nextId = Math.max(Number(d.nextId) || 1, ...out.operations.map((o) => o.id + 1));
-    const s = d.settings || {};
-    out.settings.opening = s.opening || null;
+
+    // solde de départ : { year, soldes: { compte: centimes } } (ancien format : { year, banque, caisse })
+    let opening = s.opening || null;
+    if (opening && !opening.soldes) {
+      opening = { year: Number(opening.year), soldes: { banque: Number(opening.banque) || 0, caisse: Number(opening.caisse) || 0 } };
+    }
+    // comptes : liste libre ; les anciennes données reçoivent Banque et Caisse
+    let comptes = Array.isArray(s.comptes) ? s.comptes.map((c) => ({ id: String(c.id), nom: String(c.nom || c.id) })) : null;
+    if (!comptes) comptes = out.operations.length || opening ? [{ id: 'banque', nom: 'Banque' }, { id: 'caisse', nom: 'Caisse' }] : [];
+    // un compte utilisé mais absent de la liste (fichier modifié à la main) : on le recrée
+    const used = new Set(out.operations.flatMap((o) => [o.compte, o.vers]).filter(Boolean));
+    if (opening) Object.keys(opening.soldes).forEach((k) => { if (opening.soldes[k]) used.add(k); });
+    for (const id of used) if (!comptes.some((c) => c.id === id)) comptes.push({ id, nom: ANCIENS[id] || id });
+    if (opening) opening.soldes = Object.fromEntries(comptes.map((c) => [c.id, Number(opening.soldes[c.id]) || 0]));
+
+    out.settings.comptes = comptes;
+    out.settings.nextCompte = Math.max(Number(s.nextCompte) || 1,
+      ...comptes.map((c) => Number((/^c(\d+)$/.exec(c.id) || [])[1] || 0) + 1));
+    out.settings.opening = opening;
     out.settings.locks = s.locks || {};
     out.settings.report = { ...out.settings.report, ...(s.report || {}), notes: { ...((s.report || {}).notes || {}) } };
     return out;
@@ -170,7 +193,7 @@ const Store = (() => {
   // opération est attribué par la base. Chaque ligne a une « version » : une écriture n'a lieu que
   // si personne ne l'a modifiée entre-temps (sinon : rechargement et message).
   const ROLES = { proprietaire: 'propriétaire', editeur: 'éditeur', lecteur: 'lecteur' };
-  const OP_FIELDS = ['date', 'type', 'montant', 'compte', 'libelle', 'categorie', 'moyen', 'note', 'encaisse', 'date_encaissement'];
+  const OP_FIELDS = ['date', 'type', 'montant', 'compte', 'vers', 'libelle', 'categorie', 'moyen', 'note', 'encaisse', 'date_encaissement'];
   const toRow = (op) => {
     const r = {};
     for (const k of OP_FIELDS) if (k in op) r[k] = k === 'encaisse' ? !!op.encaisse : op[k];
@@ -178,6 +201,7 @@ const Store = (() => {
   };
   const fromRow = (r) => ({
     id: Number(r.id), date: String(r.date).slice(0, 10), type: r.type, montant: Number(r.montant), compte: r.compte,
+    vers: r.vers || null,
     libelle: r.libelle || '', categorie: r.categorie || '', moyen: r.moyen || '', note: r.note || '',
     encaisse: r.encaisse === false || r.encaisse === 0 ? 0 : 1,
     date_encaissement: r.date_encaissement ? String(r.date_encaissement).slice(0, 10) : null,
@@ -480,12 +504,14 @@ const Store = (() => {
 
   // ---------- règles de gestion (identiques à la version PC) ----------
   function effectOn(o, compte) {
-    if (o.type === 'transfert') return o.compte === compte ? -o.montant : o.montant;
+    if (o.type === 'transfert') return o.compte === compte ? -o.montant : (o.vers === compte ? o.montant : 0);
     if (o.compte !== compte) return 0;
     return o.type === 'recette' ? o.montant : -o.montant;
   }
 
   function getOpening(d = data) { return d.settings.opening; }
+  const comptesIds = (d = data) => d.settings.comptes.map((c) => c.id);
+  const nomCompte = (id, d = data) => (d.settings.comptes.find((c) => c.id === id) || {}).nom || id;
 
   // Clôturer une année verrouille aussi les années antérieures (elles déterminent ses soldes d'ouverture).
   function lockOf(y, d = data) {
@@ -500,13 +526,13 @@ const Store = (() => {
     const opening = getOpening(d);
     const withOpening = opening && opening.year <= Number(year);
     const from = withOpening ? `${opening.year}-01-01` : '0000-01-01';
-    const base = withOpening ? opening : { banque: 0, caisse: 0 };
+    const base = withOpening ? opening.soldes : {};
     const before = d.operations.filter((o) => o.date >= from && o.date < `${year}-01-01`);
     const report = {};
-    for (const c of COMPTES) {
+    for (const c of comptesIds(d)) {
       report[c] = {
-        all: base[c] + before.reduce((s, o) => s + effectOn(o, c), 0),
-        cleared: base[c] + before.filter((o) => o.encaisse).reduce((s, o) => s + effectOn(o, c), 0),
+        all: (base[c] || 0) + before.reduce((s, o) => s + effectOn(o, c), 0),
+        cleared: (base[c] || 0) + before.filter((o) => o.encaisse).reduce((s, o) => s + effectOn(o, c), 0),
       };
     }
     const end = `${year}-12-31`;
@@ -526,8 +552,15 @@ const Store = (() => {
     const str = (v, max) => String(v ?? '').trim().slice(0, max);
     const transfert = b.type === 'transfert';
     const moyen = transfert ? '' : str(b.moyen, 40);
-    const compte = b.compte === undefined || b.compte === '' ? (moyen === 'Espèces' ? 'caisse' : 'banque') : b.compte;
-    if (!COMPTES.includes(compte)) errors.push('compte invalide');
+    const ids = comptesIds();
+    const compte = String(b.compte ?? '');
+    const vers = transfert ? String(b.vers ?? '') : null;
+    if (!ids.length) errors.push('créez d\'abord un compte (menu ⋯ › Comptes)');
+    else if (!ids.includes(compte)) errors.push(transfert ? 'compte de départ invalide' : 'choisissez un compte');
+    if (transfert && ids.length) {
+      if (!ids.includes(vers)) errors.push('compte d\'arrivée invalide');
+      else if (vers === compte) errors.push('les comptes de départ et d\'arrivée doivent être différents');
+    }
     const encaisse = moyen !== 'Chèque' ? 1 : (b.encaisse === undefined ? 0 : (b.encaisse ? 1 : 0));
     let dateEnc = null;
     if (moyen === 'Chèque' && encaisse) {
@@ -537,7 +570,7 @@ const Store = (() => {
     }
     if (errors.length) throw err(errors.join(', '));
     return {
-      date: b.date, type: b.type, montant, compte,
+      date: b.date, type: b.type, montant, compte, vers,
       libelle: str(b.libelle, 200), categorie: transfert ? '' : str(b.categorie, 80),
       moyen, note: str(b.note, 1000), encaisse, date_encaissement: dateEnc,
     };
@@ -578,7 +611,8 @@ const Store = (() => {
       const ops = data.operations.filter((o) => o.date.slice(0, 4) === year)
         .sort((a, b2) => b2.date.localeCompare(a.date) || b2.id - a.id);
       const { report, pendingAtEnd } = yearReport(year);
-      return { year: Number(year), report, opening: clone(getOpening()), operations: clone(ops), pendingAtEnd, locked: lockOf(year) };
+      return { year: Number(year), comptes: clone(data.settings.comptes), report, opening: clone(getOpening()),
+        operations: clone(ops), pendingAtEnd, locked: lockOf(year) };
     }
 
     if (p === '/api/report-info' && method === 'GET') {
@@ -628,16 +662,63 @@ const Store = (() => {
       if (yearLocked(Math.min(year, cur ? cur.year : year), draft)) {
         throw err('Le solde de départ concerne un exercice clôturé : rouvrez-le d\'abord');
       }
-      const val = { year };
-      for (const c of COMPTES) {
-        const raw = String(b[c] ?? '').replace(/\s/g, '').replace('€', '').replace(',', '.');
+      const val = { year, soldes: {} };
+      const soldes = b.soldes || {};
+      for (const c of settings.comptes) {
+        const raw = String(soldes[c.id] ?? '').replace(/\s/g, '').replace('€', '').replace(',', '.');
         const cents = raw === '' ? 0 : Math.round(Number(raw) * 100);
-        if (!Number.isFinite(cents)) throw err(`Montant ${c} invalide`);
-        val[c] = cents;
+        if (!Number.isFinite(cents)) throw err(`Montant invalide pour « ${c.nom} »`);
+        val.soldes[c.id] = cents;
       }
       settings.opening = val;
       await saveSettings(settings);
       return { ok: true };
+    }
+
+    // comptes : créer, renommer, supprimer (seulement s'il n'est utilisé par aucune opération)
+    const nomValide = (nom, exceptId) => {
+      nom = String(nom ?? '').trim().replace(/\s+/g, ' ');
+      if (!nom) throw err('Donnez un nom au compte (ex. : Banque, Caisse, Livret A).');
+      if (nom.length > 40) throw err('Nom trop long (40 caractères maximum).');
+      if (settings.comptes.some((c) => c.id !== exceptId && c.nom.toLowerCase() === nom.toLowerCase())) {
+        throw err(`Un compte « ${nom} » existe déjà.`);
+      }
+      return nom;
+    };
+    if (p === '/api/comptes' && method === 'POST') {
+      if (settings.comptes.length >= 20) throw err('20 comptes au maximum.');
+      const nom = nomValide(b.nom);
+      const id = 'c' + settings.nextCompte++;
+      settings.comptes.push({ id, nom });
+      if (settings.opening) settings.opening.soldes[id] = 0;
+      await saveSettings(settings);
+      return { id };
+    }
+    const mc = p.match(/^\/api\/comptes\/([^/]+)$/);
+    if (mc) {
+      const id = decodeURIComponent(mc[1]);
+      const c = settings.comptes.find((x) => x.id === id);
+      if (!c) throw err('Compte introuvable');
+      if (method === 'PUT') {
+        c.nom = nomValide(b.nom, id);
+        await saveSettings(settings);
+        return { ok: true };
+      }
+      if (method === 'DELETE') {
+        const n = data.operations.filter((o) => o.compte === id || o.vers === id).length;
+        if (n) {
+          throw err(`Impossible de supprimer « ${c.nom} » : ${n} opération${n > 1 ? 's l\'utilisent' : ' l\'utilise'}. `
+            + 'Modifiez ou supprimez d\'abord ces opérations (filtre « Compte » de la liste), ou renommez le compte.');
+        }
+        const op = settings.opening;
+        if (op && op.soldes[id]) {
+          if (yearLocked(op.year, draft)) throw err(`« ${c.nom} » a un solde de départ sur un exercice clôturé : rouvrez-le d'abord.`);
+        }
+        settings.comptes = settings.comptes.filter((x) => x.id !== id);
+        if (op) delete op.soldes[id];
+        await saveSettings(settings);
+        return { ok: true };
+      }
     }
 
     // opérations : une ligne en base par opération, numéro attribué par la base
@@ -722,7 +803,6 @@ const Store = (() => {
     return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
-  const NOM_COMPTE = { banque: 'Banque', caisse: 'Caisse' };
   const NOM_TYPE = { recette: 'Recette', depense: 'Dépense', transfert: 'Transfert' };
   const money = (c) => (c / 100).toFixed(2).replace('.', ',');
   const frDate = (d) => (d ? d.split('-').reverse().join('/') : '');
@@ -730,6 +810,9 @@ const Store = (() => {
   // Export CSV pour Excel : synthèse, catégories, mois par mois (une année), opérations avec soldes
   function buildExport(only) {
     const rows = [];
+    const ids = comptesIds();
+    const noms = ids.map((c) => nomCompte(c));
+    const tot = (o) => ids.reduce((t, c) => t + o[c], 0);
     const row = (...cells) => rows.push(cells.map(csvCell).join(';'));
     const sum = (ops, c) => ops.reduce((s, o) => s + effectOn(o, c), 0);
     let years;
@@ -752,22 +835,23 @@ const Store = (() => {
 
     row('SYNTHÈSE PAR EXERCICE');
     row('Exercice', 'Statut', 'Recettes', 'Dépenses', 'Résultat', 'Excédent / déficit',
-      'Banque au 01/01', 'Caisse au 01/01', 'Total au 01/01',
-      'Banque au 31/12', 'Caisse au 31/12', 'Total au 31/12',
-      'Chèques non encaissés au 31/12 (nombre)', 'Chèques non encaissés au 31/12 (montant net banque)',
-      'Solde attendu sur le relevé bancaire au 31/12');
+      ...noms.map((n) => `${n} au 01/01`), 'Total au 01/01',
+      ...noms.map((n) => `${n} au 31/12`), 'Total au 31/12',
+      'Chèques non encaissés au 31/12 (nombre)', 'Chèques non encaissés au 31/12 (montant net)',
+      'Total au 31/12 sans les chèques non encaissés');
     for (const y of years) {
       const { ops, report, pendingAtEnd } = byYear.get(y);
       const rec = ops.filter((o) => o.type === 'recette').reduce((s, o) => s + o.montant, 0);
       const dep = ops.filter((o) => o.type === 'depense').reduce((s, o) => s + o.montant, 0);
-      const end = { banque: report.banque.all + sum(ops, 'banque'), caisse: report.caisse.all + sum(ops, 'caisse') };
-      const pend = sum(pendingAtEnd, 'banque');
+      const start = Object.fromEntries(ids.map((c) => [c, report[c].all]));
+      const end = Object.fromEntries(ids.map((c) => [c, report[c].all + sum(ops, c)]));
+      const pend = ids.reduce((t, c) => t + sum(pendingAtEnd, c), 0);
       const lock = lockOf(y);
       row(y, lock ? `Clôturé le ${frDate(lock.date)}` : 'Provisoire', money(rec), money(dep), money(rec - dep),
         rec - dep >= 0 ? 'Excédent' : 'Déficit',
-        money(report.banque.all), money(report.caisse.all), money(report.banque.all + report.caisse.all),
-        money(end.banque), money(end.caisse), money(end.banque + end.caisse),
-        pendingAtEnd.length, money(pend), money(end.banque - pend));
+        ...ids.map((c) => money(start[c])), money(tot(start)),
+        ...ids.map((c) => money(end[c])), money(tot(end)),
+        pendingAtEnd.length, money(pend), money(tot(end) - pend));
     }
     row();
 
@@ -794,35 +878,34 @@ const Store = (() => {
     if (only) {
       const { ops, report } = byYear.get(only);
       row('MOIS PAR MOIS');
-      row('Mois', 'Recettes', 'Dépenses', 'Résultat', 'Banque fin de mois', 'Caisse fin de mois', 'Total fin de mois');
-      const bal = { banque: report.banque.all, caisse: report.caisse.all };
+      row('Mois', 'Recettes', 'Dépenses', 'Résultat', ...noms.map((n) => `${n} fin de mois`), 'Total fin de mois');
+      const bal = Object.fromEntries(ids.map((c) => [c, report[c].all]));
       MOIS.forEach((mo, i) => {
         const list = ops.filter((o) => Number(o.date.slice(5, 7)) === i + 1);
         const rec = list.filter((o) => o.type === 'recette').reduce((s, o) => s + o.montant, 0);
         const dep = list.filter((o) => o.type === 'depense').reduce((s, o) => s + o.montant, 0);
-        for (const c of COMPTES) bal[c] += sum(list, c);
-        row(mo, money(rec), money(dep), money(rec - dep), money(bal.banque), money(bal.caisse), money(bal.banque + bal.caisse));
+        for (const c of ids) bal[c] += sum(list, c);
+        row(mo, money(rec), money(dep), money(rec - dep), ...ids.map((c) => money(bal[c])), money(tot(bal)));
       });
       row();
     }
 
     row('OPÉRATIONS');
     row('N° pièce', 'Date', 'Exercice', 'Type', 'Compte', 'Libellé', 'Catégorie', 'Moyen de paiement',
-      'Recette', 'Dépense', 'Transfert', 'Solde banque', 'Solde caisse', 'Solde total', 'Chèque encaissé le', 'Note');
+      'Recette', 'Dépense', 'Transfert', ...noms.map((n) => `Solde ${n}`), 'Solde total', 'Chèque encaissé le', 'Note');
     for (const y of years) {
       const { ops, report } = byYear.get(y);
-      const bal = { banque: report.banque.all, caisse: report.caisse.all };
+      const bal = Object.fromEntries(ids.map((c) => [c, report[c].all]));
       row('', `01/01/${y}`, y, 'Solde au 1er janvier', '', '', '', '', '', '', '',
-        money(bal.banque), money(bal.caisse), money(bal.banque + bal.caisse), '', '');
+        ...ids.map((c) => money(bal[c])), money(tot(bal)), '', '');
       for (const o of ops) {
-        for (const c of COMPTES) bal[c] += effectOn(o, c);
-        const compte = o.type === 'transfert'
-          ? `${NOM_COMPTE[o.compte]} -> ${NOM_COMPTE[o.compte === 'banque' ? 'caisse' : 'banque']}` : NOM_COMPTE[o.compte];
+        for (const c of ids) bal[c] += effectOn(o, c);
+        const compte = o.type === 'transfert' ? `${nomCompte(o.compte)} -> ${nomCompte(o.vers)}` : nomCompte(o.compte);
         const enc = o.moyen !== 'Chèque' ? '' : (o.encaisse ? frDate(o.date_encaissement) || 'Oui' : 'Non encaissé');
         row(o.id, frDate(o.date), y, NOM_TYPE[o.type], compte, o.libelle, o.categorie, o.moyen,
           o.type === 'recette' ? money(o.montant) : '', o.type === 'depense' ? money(o.montant) : '',
           o.type === 'transfert' ? money(o.montant) : '',
-          money(bal.banque), money(bal.caisse), money(bal.banque + bal.caisse), enc, o.note);
+          ...ids.map((c) => money(bal[c])), money(tot(bal)), enc, o.note);
       }
     }
     return rows.join('\r\n');

@@ -9,11 +9,11 @@ const signed = (c) => (c > 0 ? '+' : '') + eur(c);
 const cls = (c) => (c > 0 ? 'pos' : c < 0 ? 'neg' : '');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtDate = (d) => d.split('-').reverse().join('/');
-const COMPTES = ['banque', 'caisse'];
-const NOM = { banque: 'Banque', caisse: 'Caisse' };
-const OTHER = { banque: 'caisse', caisse: 'banque' };
+// comptes de la compta (banque, caisse, livret…), lus avec l'année
+let COMPTES = [];
+const nomCompte = (id) => (COMPTES.find((c) => c.id === id) || {}).nom || id;
 function effect(o, compte) {
-  if (o.type === 'transfert') return o.compte === compte ? -o.montant : o.montant;
+  if (o.type === 'transfert') return o.compte === compte ? -o.montant : (o.vers === compte ? o.montant : 0);
   if (o.compte !== compte) return 0;
   return o.type === 'recette' ? o.montant : -o.montant;
 }
@@ -73,8 +73,10 @@ function render(cur, prev, info, years) {
   syncNoteVisibility();
 
   // trésorerie
+  COMPTES = cur.comptes;
+  const ids = COMPTES.map((c) => c.id);
   const start = {}, end = {};
-  for (const c of COMPTES) {
+  for (const c of ids) {
     start[c] = cur.report[c].all;
     end[c] = start[c] + cur.operations.reduce((s, o) => s + effect(o, c), 0);
   }
@@ -84,7 +86,8 @@ function render(cur, prev, info, years) {
     ? `Comptes de l'exercice arrêtés : exercice clôturé le ${fmtDate(cur.locked.date)}`
     : '<b>Document provisoire</b> : exercice non clôturé, les montants peuvent encore évoluer';
   $('#status').className = 'status ' + (cur.locked ? 'ok' : 'draft');
-  const startTotal = start.banque + start.caisse, endTotal = end.banque + end.caisse;
+  const sumIds = (o) => ids.reduce((t, c) => t + o[c], 0);
+  const startTotal = sumIds(start), endTotal = sumIds(end);
 
   // 1. synthèse
   const box = (lbl, val, prevVal, extra = '', sw = '') => `
@@ -100,7 +103,8 @@ function render(cur, prev, info, years) {
   let txt = `L'exercice ${year} se solde par ${N.res >= 0 ? 'un excédent' : 'un déficit'} de <b>${eur(Math.abs(N.res))}</b>, `
     + `pour ${eur(N.rec)} de recettes et ${eur(N.dep)} de dépenses.`;
   if (hasPrev) txt += ` L'exercice ${y1} présentait ${P.res >= 0 ? 'un excédent' : 'un déficit'} de ${eur(Math.abs(P.res))}.`;
-  txt += ` Au 31 décembre ${year}, la trésorerie s'élève à <b>${eur(endTotal)}</b> (banque ${eur(end.banque)}, caisse ${eur(end.caisse)}).`;
+  txt += ` Au 31 décembre ${year}, la trésorerie s'élève à <b>${eur(endTotal)}</b>`
+    + (ids.length > 1 ? ` (${COMPTES.map((c) => `${esc(c.nom)} : ${eur(end[c.id])}`).join(', ')}).` : '.');
   $('#summaryText').innerHTML = txt;
 
   // 2. compte de résultat
@@ -121,8 +125,8 @@ function render(cur, prev, info, years) {
   $('#tTreso').innerHTML = `
     <thead><tr><th>Compte</th><th>${isOpening ? 'Solde de départ' : 'Solde'} au 01/01/${year}</th><th>Solde au 31/12/${year}</th><th>Variation</th></tr></thead>
     <tbody>
-      ${COMPTES.map((c) => `<tr><td>${NOM[c]}${c === 'caisse' ? ' (espèces)' : ''}</td><td>${eur(start[c])}</td><td>${eur(end[c])}</td>
-        <td class="${cls(end[c] - start[c])}">${signed(end[c] - start[c])}</td></tr>`).join('')}
+      ${COMPTES.map(({ id, nom }) => `<tr><td>${esc(nom)}</td><td>${eur(start[id])}</td><td>${eur(end[id])}</td>
+        <td class="${cls(end[id] - start[id])}">${signed(end[id] - start[id])}</td></tr>`).join('')}
       <tr class="total"><td>Total trésorerie</td><td>${eur(startTotal)}</td><td>${eur(endTotal)}</td>
         <td class="${cls(endTotal - startTotal)}">${signed(endTotal - startTotal)}</td></tr>
     </tbody>`;
@@ -131,20 +135,26 @@ function render(cur, prev, info, years) {
   if (endTotal - startTotal === N.res) {
     notes.push(`La variation de la trésorerie (${signed(endTotal - startTotal)}) correspond au résultat de l'exercice.`);
   }
-  const retraits = cur.operations.filter((o) => o.type === 'transfert' && o.compte === 'banque').reduce((s, o) => s + o.montant, 0);
-  const depots = cur.operations.filter((o) => o.type === 'transfert' && o.compte === 'caisse').reduce((s, o) => s + o.montant, 0);
-  if (retraits || depots) {
-    notes.push(`Mouvements internes entre banque et caisse (sans effet sur le résultat) : retraits d'espèces ${eur(retraits)}, dépôts d'espèces ${eur(depots)}.`);
+  // transferts entre comptes, regroupés par sens (« Banque → Caisse : 300 € »)
+  const flux = new Map();
+  for (const o of cur.operations.filter((x) => x.type === 'transfert')) {
+    const k = `${nomCompte(o.compte)} → ${nomCompte(o.vers)}`;
+    flux.set(k, (flux.get(k) || 0) + o.montant);
+  }
+  if (flux.size) {
+    notes.push(`Transferts entre comptes (sans effet sur le résultat) : ${[...flux].map(([k, v]) => `${esc(k)} ${eur(v)}`).join(' ; ')}.`);
   }
   // Rapprochement bancaire : chèques émis/reçus avant le 31/12 mais pas encore passés en banque à cette date
   const pending = cur.pendingAtEnd;
   let pendingHtml = '';
   if (pending.length) {
-    const bankStatement = end.banque - pending.reduce((s, o) => s + effect(o, 'banque'), 0);
+    // solde attendu sur le relevé de chaque compte concerné par des chèques en attente
+    const releves = COMPTES.filter((c) => pending.some((o) => effect(o, c.id) !== 0))
+      .map((c) => `${esc(c.nom)} : ${eur(end[c.id] - pending.reduce((s, o) => s + effect(o, c.id), 0))}`);
     const pl = pending.length > 1;
     notes.push(`${pending.length} chèque${pl ? 's' : ''} non encaissé${pl ? 's' : ''} au 31/12/${year} `
-      + `${pl ? 'sont inclus' : 'est inclus'} dans les soldes ci-dessus. Le solde du relevé bancaire au 31/12/${year} `
-      + `devrait donc être de ${eur(bankStatement)} (rapprochement bancaire).`);
+      + `${pl ? 'sont inclus' : 'est inclus'} dans les soldes ci-dessus. Les relevés au 31/12/${year} `
+      + `devraient donc indiquer : ${releves.join(', ')} (rapprochement bancaire).`);
     pendingHtml = `<h3>Chèques non encaissés au 31/12/${year}</h3>
       <table class="fin compact keep"><thead><tr><th>N°</th><th class="l">Date</th><th class="l">Libellé</th><th class="l">Encaissé le</th><th>Recette</th><th>Dépense</th></tr></thead><tbody>
       ${pending.map((o) => `<tr><td>${o.id}</td><td class="l">${fmtDate(o.date)}</td><td class="l">${esc(o.libelle) || '—'}</td>
@@ -172,9 +182,9 @@ function render(cur, prev, info, years) {
     <thead><tr><th>N°</th><th>Date</th><th class="l">Libellé</th><th class="l">Catégorie</th><th class="l">Compte</th><th>Recette</th><th>Dépense</th></tr></thead>
     <tbody>${ops.map((o) => o.type === 'transfert'
       ? `<tr class="muted"><td>${o.id}</td><td>${fmtDate(o.date)}</td><td class="l">${esc(o.libelle) || 'Transfert'}</td><td class="l">Transfert</td>
-           <td class="l">${NOM[o.compte]} → ${NOM[OTHER[o.compte]]}</td><td colspan="2" style="text-align:center">${eur(o.montant)}</td></tr>`
+           <td class="l">${esc(nomCompte(o.compte))} → ${esc(nomCompte(o.vers))}</td><td colspan="2" style="text-align:center">${eur(o.montant)}</td></tr>`
       : `<tr><td>${o.id}</td><td>${fmtDate(o.date)}</td><td class="l">${esc(o.libelle) || '—'}${o.encaisse ? '' : ' <span class="muted">(chèque non encaissé)</span>'}</td>
-           <td class="l">${esc(o.categorie)}</td><td class="l">${NOM[o.compte]}</td>
+           <td class="l">${esc(o.categorie)}</td><td class="l">${esc(nomCompte(o.compte))}</td>
            <td>${o.type === 'recette' ? eur(o.montant) : ''}</td><td>${o.type === 'depense' ? eur(o.montant) : ''}</td></tr>`).join('')
       || '<tr><td colspan="7" class="l muted">Aucune opération.</td></tr>'}</tbody>
     <tfoot><tr><td colspan="5">Total (${ops.length} opération${ops.length > 1 ? 's' : ''})</td><td>${eur(N.rec)}</td><td>${eur(N.dep)}</td></tr></tfoot>`;

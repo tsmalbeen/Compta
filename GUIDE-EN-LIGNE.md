@@ -43,6 +43,19 @@ oublié). Sans ce réglage, ils mènent vers une page qui n'existe pas.
 3. Ouvrez l'email de confirmation reçu, et cliquez sur le lien : il ramène sur le site, connecté.
 4. Donnez un nom à votre compta (par exemple le nom de l'association) : c'est prêt.
 
+### Créer les comptes (banque, caisse, livret…)
+Une compta neuve démarre **sans compte**. Menu ⋯ › **Comptes (banque, caisse, livret…)** :
+- **Ajouter** un compte en lui donnant un nom (« Banque », « Caisse », « Livret A »…), autant que
+  nécessaire (20 au maximum) ;
+- **Renommer** un compte à tout moment ;
+- **Supprimer** un compte, après confirmation, seulement s'il n'est utilisé par aucune opération
+  (toutes années confondues) : sinon, renommez-le, ou modifiez d'abord ses opérations.
+
+Chaque opération est rattachée à un compte. Un **transfert** fait passer de l'argent d'un compte
+à un autre (retrait d'espèces, mise de côté sur le livret…) sans compter dans les recettes ni dans
+les dépenses. Le solde de départ, les cartes « Comptes au 31/12 », le compte rendu AG et les
+exports CSV affichent tous les comptes.
+
 ### Reprendre les données de la version PC
 - Dans la version PC (`http://localhost:8080`), menu ⋯ › **Exporter pour la version en ligne**.
 - Dans la version en ligne, menu ⋯ › **Restaurer / importer des données…**, puis choisissez le

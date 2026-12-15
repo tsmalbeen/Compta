@@ -237,3 +237,10 @@ body:not(.owner) .owner-only { display: none; }
 .share-row { align-items: flex-end; }
 .share-row label { flex: 1; }
 #shareDialog h3 { margin: 8px 0 0; font-size: 15px; }
+
+/* ---- comptes libres ---- */
+.comptes-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.comptes-list li { display: flex; align-items: center; gap: 8px; }
+.comptes-list li input { flex: 1; font: inherit; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: inherit; }
+.opening-soldes { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+.kpi.no-account { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; }
